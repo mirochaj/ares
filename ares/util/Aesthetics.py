@@ -12,7 +12,7 @@ Description:
 # relplaced imp with importlib using this guidance: https://docs.python.org/3/whatsnew/3.12.html#whatsnew312-removed-imp
 import os, importlib, re
 import numpy as np
-from matplotlib import cm
+import matplotlib
 from .ParameterFile import par_info
 from matplotlib.colors import ListedColormap
 
@@ -26,8 +26,8 @@ cmap_charlotte2 = ListedColormap(_charlotte2, name='charlotte2')
 _zall = np.arange(4, 11, 1)
 
 _znormed = (_zall - _zall[0]) / float(_zall[-1] - _zall[0])
-_ch_c1 = cm.get_cmap(cmap_charlotte1, _zall.size)
-_ch_c2 = cm.get_cmap(cmap_charlotte2, _zall.size)
+_ch_c1 = cmap_charlotte1.resampled(_zall.size)
+_ch_c2 = cmap_charlotte2.resampled(_zall.size)
 _normz = lambda zz: (zz - _zall[0]) / float(_zall[-1] - _zall[0])
 
 colors_charlotte1 = lambda z: _ch_c1(_normz(z))

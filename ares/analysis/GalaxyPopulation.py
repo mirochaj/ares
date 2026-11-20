@@ -13,7 +13,7 @@ Description:
 import time
 import numpy as np
 from ..util import labels
-from matplotlib import cm
+import matplotlib
 import matplotlib.pyplot as pl
 from .ModelSet import ModelSet
 from ..obs.Survey import Survey
@@ -434,7 +434,7 @@ class GalaxyPopulation(object): # pragma: no cover
                 dz = 0.05
                 _zall = np.arange(zall.min()-0.25, zall.max()+0.25, dz)
                 znormed = (_zall - _zall[0]) / float(_zall[-1] - _zall[0])
-                ch = cm.get_cmap(cmap, _zall.size)
+                ch = cmap.resampled(_zall.size)
                 normz = lambda zz: (zz - _zall[0]) / float(_zall[-1] - _zall[0])
                 colors = lambda z: ch(normz(z))
                 self.colors = colors

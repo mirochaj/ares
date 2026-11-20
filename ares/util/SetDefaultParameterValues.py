@@ -1350,7 +1350,7 @@ def CosmologyParameters():
     'cosmorec_corr_2s1s': 2,
     'cosmorec_2phot': 3,
     'cosmorec_raman': 2,
-    'cosmorec_path': None,
+    'cosmorec_path': "home/dbarker7752/CosmoRec.v2.0.3b",  # this is specific to my machine
     'cosmorec_output': 'input/inits/outputs/',
     'cosmorec_fmt': '.dat',
     }

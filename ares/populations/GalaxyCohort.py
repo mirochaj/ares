@@ -18,7 +18,6 @@ from inspect import ismethod
 from types import FunctionType
 from ..util import ProgressBar
 from ..analysis import ModelSet
-from scipy.misc import derivative
 from scipy.optimize import fsolve, minimize
 from ..analysis.BlobFactory import BlobFactory
 from scipy.integrate import quad, simpson, cumulative_trapezoid, ode
@@ -2393,7 +2392,10 @@ class GalaxyCohort(GalaxyAggregate,BlobFactory):
 
         logfst = lambda logM: np.log10(self.SFE(z=z, Mh=10**logM))
 
-        return derivative(logfst, np.log10(Mh), dx=0.01)[0]
+        ## Updated code Nov 11th 2026 to reflect changes in scipy 1.12.0
+        dx = 0.01
+        logMh = np.log10(Mh)
+        return ((logfst(logMh + dx) - logfst(logMh - dx)) / (2.0 * dx))[0]
 
     @property
     def _tab_Mz(self):
@@ -2622,7 +2624,9 @@ class GalaxyCohort(GalaxyAggregate,BlobFactory):
 
         # Eq. 1: halo mass.
         _y1p = lambda _Mh: self.MGR(z, _Mh) * dtdz
-        y1p = derivative(_y1p, Mh)
+        ## Updated code Nov 11th 2026 to reflect changes in scipy 1.12.0
+        dx = 1.0
+        y1p = (_y1p(Mh + dx) - _y1p(Mh - dx)) / (2.0 * dx)
 
         # Eq. 2: gas mass
         if self.pf['pop_sfr'] is None:

@@ -31,7 +31,7 @@ def_kwargs = \
 
  # Redshift sampling
  "hmf_zmin": 0.,
- "hmf_zmax": 60.,
+ "hmf_zmax": 70.,
  "hmf_dz": 0.05,
 
  # Can do constant timestep instead of constant dz
@@ -49,12 +49,12 @@ def_kwargs = \
 
  #"cosmology_id": 'paul',
  #"cosmology_name": 'user',
- #"sigma_8": 0.8159,
- #'primordial_index': 0.9652,
- #'omega_m_0': 0.315579,
- #'omega_b_0': 0.0491,
- #'hubble_0': 0.6726,
- #'omega_l_0': 1. - 0.315579,
+ "sigma_8": 0.8159,
+ 'primordial_index': 0.9652,
+ 'omega_m_0': 0.315579,
+ 'omega_b_0': 0.0491,
+ 'hubble_0': 0.6726,
+ 'omega_l_0': 1. - 0.315579,
 
 }
 
