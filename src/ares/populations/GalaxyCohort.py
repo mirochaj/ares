@@ -2674,7 +2674,9 @@ class GalaxyCohort(GalaxyAggregate):
 
         #
         dndlnm_all = self.halos.tab_dndlnm_sub \
-            * focc[None,:] * fsurv[None,:] * fsel[:,1][None,:]
+            * focc[None,:] * fsurv[None,:] 
+        
+        Lsat = self.get_lum_eff(z, Lsat, fsel[:,1])
 
         # Integrate over subhalo mass dimension
         Lh = np.trapezoid(Lsat[None,ok_s==1] * dndlnm_all[:,ok_s==1],
@@ -7513,7 +7515,7 @@ class GalaxyCohort(GalaxyAggregate):
             
         return uofk
     
-    def get_lum_eff(self, z, lum, fsel=None):
+    def get_lum_eff(self, z, lum, fsel=None, moment=1):
         """
         Compute the *effective* luminosity of halos as a function of
         halo mass. Here, effective means: averaged over the PDF of
@@ -7529,19 +7531,27 @@ class GalaxyCohort(GalaxyAggregate):
         z : int, float
             Redshift
         lum : np.ndarray
-            Array of mean luminosities (computed via get_lum).
+            Array of median luminosities (computed via get_lum).
         fsel : np.ndarray
             Selection function. Should not include the effects of 
             scatter yet!
+        moment : int
+            Moment of the luminosity PDF to return. The first 
+            moment (moment=1) yield <L * fsel> while moment=2
+            returns <L^2 * fsel>. Use moment=2 for shot power.
+
 
         Returns
         -------
         Array of effective luminosities with same shape as self.halos.tab_M.
-        Will have same units as `lum`.
+        Will have units of `lum`**moment.
         """
-        if (self.pf['pop_scatter_sfh'] == 0) and \
+        n = moment
+        sigma = self.pf['pop_scatter_sfh']
+
+        if (sigma == 0) and \
             (fsel is None or np.all(fsel == 1)):
-            return lum
+            return lum**n
         
         ok = np.logical_and(self.halos.tab_M >= self.get_Mmin(z),
                                     lum > 0)
@@ -7557,7 +7567,7 @@ class GalaxyCohort(GalaxyAggregate):
             return np.zeros_like(self.halos.tab_M)
         elif np.all(fsel == 1):
             sigma = self.pf['pop_scatter_sfh']
-            return lum * np.exp(0.5 * sigma**2) if sigma > 0 else lum
+            return lum**n * np.exp(0.5 * n**2 * sigma**2)
 
         is_tophat_cut = np.unique(fsel).size <= 2
         
@@ -7589,16 +7599,15 @@ class GalaxyCohort(GalaxyAggregate):
         #lum[ok==0] = tiny_lum
         
         mu = np.log(_lum)
-        sigma = self.pf['pop_scatter_sfh']
         
         if sigma > 0:
 
             # Note that for a simple mag cut (tophat, heaviside) we
             # can do this analytically.
             if is_tophat_cut:
-                lum_eff = 0.5 *np.exp(mu + 0.5 * sigma**2) * (
-                    erfc((mu + sigma**2 - np.log(lum_hi)) / sigma / root2) \
-                  - erfc((mu + sigma**2 - np.log(lum_lo)) / sigma / root2)
+                lum_eff = 0.5 *np.exp(n * mu + 0.5 * n**2 * sigma**2) * (
+                    erfc((mu + n * sigma**2 - np.log(lum_hi)) / sigma / root2) \
+                  - erfc((mu + n * sigma**2 - np.log(lum_lo)) / sigma / root2)
                 )
             else:
                 # I used to do some numpy voodoo like fsel[None,:] * lum[None,:]
@@ -7606,7 +7615,7 @@ class GalaxyCohort(GalaxyAggregate):
                 # but it wasn't working so I'm just putting in a loop for now.    
                 lum_eff = np.zeros_like(self.halos.tab_M)
                 for i, MM in enumerate(self.halos.tab_M):
-                    Lxpdf = fsel * _lum * lognormal(
+                    Lxpdf = fsel * _lum**n * lognormal(
                             np.log(_lum),
                             np.log(_lum[i]), 
                             sigma, return_dndx=0
@@ -7614,7 +7623,7 @@ class GalaxyCohort(GalaxyAggregate):
                     lum_eff[i] = np.trapezoid(Lxpdf, x=np.log(_lum))
 
         else:
-            lum_eff = fsel * _lum
+            lum_eff = fsel * _lum**n
 
         ##
         # Done
@@ -7640,7 +7649,9 @@ class GalaxyCohort(GalaxyAggregate):
         total_sat = False
         
         if self.is_central_pop or self.is_diffuse:
-            dndlnm = self.halos.tab_dndlnm[iz] * focc * _fsel[:,0]
+            dndlnm = self.halos.tab_dndlnm[iz] * focc 
+            if isnum or self.is_diffuse:
+                dndlnm = dndlnm * _fsel[:,0]
         else:
 
             fsurv = self.tab_fsurv[iz,:]
@@ -7673,8 +7684,11 @@ class GalaxyCohort(GalaxyAggregate):
             elif (term == 0):
                 # Integrating along first axis (central Mh) yields the
                 # number of satellites as a function of Mh,sat globally.
-                dndlnm = np.trapezoid(dndlnm_2d, dx=self.halos.dlnm, axis=0) \
-                    * _fsel[:,0]
+                dndlnm = np.trapezoid(dndlnm_2d, dx=self.halos.dlnm, axis=0)
+
+                if isnum:
+                    dndlnm = dndlnm * _fsel[:,0]
+
             # In all other cases, we need to know the number of satellites
             # as a function of *central* halo mass (e.g., 2-h galaxy field
             # is the integral over (number of sats / cen) * b_cen).
@@ -7724,28 +7738,20 @@ class GalaxyCohort(GalaxyAggregate):
         else:
             
             band = wave if type(wave) not in numeric_types else None
+            band2 = wave2 if type(wave2) not in numeric_types else None
             
             lum1 = self.get_lum(z, x=wave, band=band, units='Angstrom', 
                 units_out='erg/s/hz', total_sat=total_sat,
                 selection_criteria=_fsel if total_sat else None)
-
-            if (not total_sat) and (not self.is_diffuse): 
-                lum1 = self.get_lum_eff(z, lum1, _fsel[:,1])
-
-            if wave2 is None:
-                lum2 = lum1
-            else:
-                band2 = wave2 if type(wave2) not in numeric_types else None
             
-                lum2 = self.get_lum(z, x=wave2, band=band2, units='Angstrom', 
+            lum2 = lum1 if wave2 is None else\
+                self.get_lum(z, x=wave2, band=band2, units='Angstrom', 
                     units_out='erg/s/hz', total_sat=total_sat,
                     selection_criteria=_fsel if total_sat else None)
-                
-                if (not total_sat) and (not self.is_diffuse): 
-                    lum2 = self.get_lum_eff(z, lum2, _fsel[:,1])
-            
+
             if term == 0:
-                f = dndlnm * lum1 * lum2
+                f = dndlnm * self.get_lum_eff(z, np.sqrt(lum1 * lum2), 
+                        _fsel[:,1], moment=2)
             elif term == 1:
                 uofk = self.get_prof(z, k)
                 f = dndlnm * lum1 * lum2 * uofk**2
@@ -7995,8 +8001,7 @@ class GalaxyCohort(GalaxyAggregate):
             else:
                 focc = self.tab_focc[iz]
                 fsurv = self.tab_fsurv[iz]
-                dndlnm_2d = self.halos.tab_dndlnm[iz][:,None]  \
-                           * self.halos.tab_dndlnm_sub \
+                dndlnm_2d = self.halos.tab_dndlnm_sub \
                            * focc[None,:] * fsurv[None,:] \
                            * _fsel1[:,0][None,:] 
                 # Doesn't matter if central is selected!
@@ -8053,9 +8058,7 @@ class GalaxyCohort(GalaxyAggregate):
             else:
                 focc = pop2.tab_focc[iz]
                 fsurv = pop2.tab_fsurv[iz]
-                #dndlnm_2d = #self.halos.tab_dndlnm[iz][:,None]  \
-                dndlnm_2d = 1.  \
-                           * self.halos.tab_dndlnm_sub \
+                dndlnm_2d = self.halos.tab_dndlnm_sub \
                            * focc[None,:] * fsurv[None,:]
 
                 # If isnum2, we're doing galaxy/galaxy autos
@@ -8072,7 +8075,7 @@ class GalaxyCohort(GalaxyAggregate):
                 else:
                     # In this case satellites know about masking but not the
                     # selection function.
-                    dndlnm_2d *= _fsel2[:,0][None,:]
+                    #dndlnm_2d *= _fsel2[:,0][None,:]
 
                     band2 = wave2 if type(wave2) not in numeric_types else None
                     lum2_m = pop2.get_lum(z, x=wave2, band=band2, units='Angstrom', 
