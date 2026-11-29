@@ -26,7 +26,7 @@ def test():
     ell_modes = np.array([1e4])
     channels = np.array([[1, 1.05], [2., 2.05]])
     zbins = np.array([[0.1, 0.2], [0.2, 0.3], [0.3, 0.4]])
-    selection = {'mag': [('sdss_z', 22)]}
+    selection = {'mag': [('sdss_z', 19.5)]}
     mask = {'mag': [('sdss_z', 16)]}
 
     ptot = sim.get_ebl_x_galaxies(ell_modes,
@@ -40,15 +40,31 @@ def test():
         **kwargs)
     
     ##
+    # Check that all crosses are positive
+    assert np.all(ptot > 0), "Got some crosses == 0!"
+
+    ##
     # Check shape
     assert np.all(ptot.shape == (len(ell_modes), len(channels), len(zbins)))
 
-    ##
-    # Get the crossword
-    crossword = ares.util.Misc.get_hmod_elements(sim, fluctuation_type=2)
+    # Check that sum over populations recovers total.
+    assert np.allclose(sim.xs_by_pop.sum(axis=(0, 1)), ptot, rtol=1e-6)
 
-    # Check that correct elements of inter-pop matrix are > 0
-    
+    ##
+    # Get the crossword: shape = (3, num pops, num pops)
+    # where the first axis corresponds to the shot, 1-h, and 2-h terms.
+    crossword = ares.util.Misc.get_hmod_elements(sim, fluctuation_type=1)
+
+    # Just grab 1 mode, 1 wavelength, 1 z bin
+    # First three dims are (term, pop, pop)
+    p_1m1w1z = sim.xs_by_term[:,:,:,0,0,0]
+    # Make binary
+    p_1m1w1z_bin = np.array(p_1m1w1z != 0, dtype=int)
+
+    bad = np.argwhere(crossword != p_1m1w1z_bin)
+
+    assert np.all(crossword == p_1m1w1z_bin), \
+       f"Issue with galaxy/EBL cross-correlation crossword! bad elements = {bad}"
 
     
     ##

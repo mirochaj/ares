@@ -31,10 +31,10 @@ def get_hmod_elements(sim, fluctuation_type=0, redundancy_convention='lower'):
     should be non-zero.
 
     There are four types of fluctuations:
-    1. Intensity autos
-    2. Galaxy catalog / intensity crosses
-    3. Galaxy autos
-    4. Intensity internal crosses
+    0. Intensity autos
+    1. Galaxy catalog / intensity crosses
+    2. Galaxy autos
+    3. Intensity internal crosses
 
     Note that there's not really an analog of internal crosses for 
     galaxies. In principle their could be (e.g., ELG x LRG), but I 

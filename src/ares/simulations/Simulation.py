@@ -896,10 +896,10 @@ class Simulation(object):
                         if j == 0:
                             num_p[i,k,h,0] = self.pops[i].get_num_from_fsel(
                                 fsel1 * fsel1b if masking_symmetric else fsel1, 
-                                zbin=zbin)
+                                zbin=(zlo, zhi))
                             num_p[i,k,h,1] = self.pops[i].get_num_from_fsel(
                                 fsel1 * fsel1b if masking_symmetric else fsel1, 
-                                zbin=zbin, volume_density=False)
+                                zbin=(zlo, zhi), volume_density=False)
 
                         # Try to load from cache [optional]
                         if (cache_ipop_mtx is not None):
@@ -964,7 +964,9 @@ class Simulation(object):
 
         self.xs_by_pop = ps_by_pop
         self.xs_by_z = ps_z
-
+        self.xs_by_term = self.get_ps_by_term(ps_z, waves=waves, zbins=zbins,
+                                              num_pz=num_pz)
+        
         self.fsel_by_pop = fsel_allz
         self.fmask_by_pop = fmask
 
@@ -973,6 +975,16 @@ class Simulation(object):
         #    self._history['ps_nirb_x_gal'] = scales, scales_inv, waves, ps
 
         return ps
+    
+    def get_ps_by_term(self, ps, waves, zbins, num_pz, by_pop=1):
+        # Keep a version integrated along z but still sorted by population
+        ps_by_term = []
+        for i in range(3):
+            _ps_, _ps_by_pop_ = self.get_limber_integral(ps[:,:,:,:,:,:,i],
+                waves=waves, zbins=zbins, num=num_pz)
+            ps_by_term.append(_ps_by_pop_ if by_pop else _ps_)
+
+        return np.array(ps_by_term)
     
     def get_galaxy_ps(self, scales, zbins, selection_criteria, 
         masking_criteria=None, 
@@ -1086,8 +1098,8 @@ class Simulation(object):
                     if i not in pops:
                         continue
                                 
-                num_p[i,h,0] = self.pops[i].get_num_from_fsel(fsel[i], zbin=zbin)
-                num_p[i,h,1] = self.pops[i].get_num_from_fsel(fsel[i], zbin=zbin,
+                num_p[i,h,0] = self.pops[i].get_num_from_fsel(fsel[i], zbin=(zlo, zhi))
+                num_p[i,h,1] = self.pops[i].get_num_from_fsel(fsel[i], zbin=(zlo, zhi),
                     volume_density=0)
                 
                 for j, popx in enumerate(self.pops):
@@ -1332,7 +1344,8 @@ class Simulation(object):
                         for p1 in range(len(self.pops)):
                             for p2 in range(len(self.pops)):
                                 limber_integ_bypop = dchi_dz_dsq \
-                                        * W_g * W_I
+                                        * W_g * W_I \
+                                        * ps3d[p1,p2,k,j,i,:]
                                 
                                 #limb = np.ma.array(limber_integ_bypop, 
                                 #    mask=n_vs_zall==0, fill_value=0)

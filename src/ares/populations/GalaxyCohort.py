@@ -2674,7 +2674,7 @@ class GalaxyCohort(GalaxyAggregate):
 
         #
         dndlnm_all = self.halos.tab_dndlnm_sub \
-            * focc[None,:] * fsurv[None,:] * fsel[:,0][None,:]
+            * focc[None,:] * fsurv[None,:] * fsel[:,1][None,:]
 
         # Integrate over subhalo mass dimension
         Lh = np.trapezoid(Lsat[None,ok_s==1] * dndlnm_all[:,ok_s==1],
@@ -4338,7 +4338,7 @@ class GalaxyCohort(GalaxyAggregate):
                         tmp_fsel[i,:,h_tot,1] = is_gal * is_red * is_good_z
     
                         # Will we ever do something more sophisticated?
-                        tmp_fsel[i,:,h_tot,0] = tmp_fsel[i,:,h,1]
+                        tmp_fsel[i,:,h_tot,0] = tmp_fsel[i,:,h_tot,1]
 
                     elif selection.lower().startswith('desi_elg'):
                         # No [OII] therefore z unreliable
@@ -7556,7 +7556,8 @@ class GalaxyCohort(GalaxyAggregate):
         if np.all(fsel == 0):
             return np.zeros_like(self.halos.tab_M)
         elif np.all(fsel == 1):
-            return lum
+            sigma = self.pf['pop_scatter_sfh']
+            return lum * np.exp(0.5 * sigma**2) if sigma > 0 else lum
 
         is_tophat_cut = np.unique(fsel).size <= 2
         
@@ -7566,27 +7567,19 @@ class GalaxyCohort(GalaxyAggregate):
         # (remember, no weighting over HMF here: just accounting 
         # for scattering out of selection window).
         if is_tophat_cut:
-            dfsel = np.diff(fsel)
-            loc = np.argwhere(dfsel != 0)
-            
-            # On the low side min(loc) will give us the last
-            # element where fsel==0, so add one
-            ilo = np.min(loc)+1
-            ihi = np.max(loc)
-            lum_lo = lum[ilo]
-            lum_hi = lum[ihi]
 
-            # Catch step function scenario
-            if ilo == ihi:
-                # Figure out whether step is up or down and 
-                # adjust lum_hi or lum_lo accordingly.
-                is_step_up = fsel[ilo+1] > fsel[ilo-1]
-                if is_step_up:
-                    lum_hi = np.inf
-                else:
-                    lum_lo = tiny_lum
+            loc = np.argwhere(np.diff(fsel) != 0).ravel()
+            assert loc.size <= 2, \
+                "If is_tophat_cut, should only have two pts with non-zero derivative in fsel!"
 
-        ##
+            lum_lo, lum_hi = tiny_lum, np.inf
+            for l in loc:
+                if fsel[l+1] > fsel[l]:   # 0 -> 1: lower edge
+                    lum_lo = lum[l+1]
+                else:                     # 1 -> 0: upper edge
+                    lum_hi = lum[l]
+
+        ##  
         # avoid NaN
         # Make a copy rather than changing in place, just in case
         # cache is every used again (changing in place has downstream
@@ -7603,7 +7596,7 @@ class GalaxyCohort(GalaxyAggregate):
             # Note that for a simple mag cut (tophat, heaviside) we
             # can do this analytically.
             if is_tophat_cut:
-                lum_eff = np.exp(mu + 0.5 * sigma**2) * (
+                lum_eff = 0.5 *np.exp(mu + 0.5 * sigma**2) * (
                     erfc((mu + sigma**2 - np.log(lum_hi)) / sigma / root2) \
                   - erfc((mu + sigma**2 - np.log(lum_lo)) / sigma / root2)
                 )
@@ -7747,6 +7740,9 @@ class GalaxyCohort(GalaxyAggregate):
                 lum2 = self.get_lum(z, x=wave2, band=band2, units='Angstrom', 
                     units_out='erg/s/hz', total_sat=total_sat,
                     selection_criteria=_fsel if total_sat else None)
+                
+                if (not total_sat) and (not self.is_diffuse): 
+                    lum2 = self.get_lum_eff(z, lum2, _fsel[:,1])
             
             if term == 0:
                 f = dndlnm * lum1 * lum2
@@ -7920,15 +7916,26 @@ class GalaxyCohort(GalaxyAggregate):
         # 1-h inter-pop term is a special case. Don't call get_ps_kernel
         # just do everything here.
         else:
-            if not pop2.pf['pop_include_1h']:
-                return 0.0
+            #if not pop2.pf['pop_include_1h']:
+            #    return 0.0
+            #
+            ## It's OK for centrals to be involved here, except if 
+            ## they are different source populations.
+            ## (note that IHL will have is_central_pop=False)
+            ##if self.is_central_pop and (pop2.is_central_pop and not pop2.pf['pop_include_1h']):
+            #if (self.is_central_pop and pop2.is_central_pop) and (self.id_num != pop2.id_num_actual):
+            #    return 0
 
-            # It's OK for centrals to be involved here, except if 
-            # they are different source populations.
-            # (note that IHL will have is_central_pop=False)
-            #if self.is_central_pop and (pop2.is_central_pop and not pop2.pf['pop_include_1h']):
-            if (self.is_central_pop and pop2.is_central_pop) and (self.id_num != pop2.id_num_actual):
-                return 0
+            if self.is_central_pop and pop2.is_central_pop:
+                if (self.id_num != pop2.id_num_actual) \
+                    or (not pop2.pf['pop_include_1h']):
+                    return 0.0
+            else:
+                # Central's pop_include_1h refers to its self-pairing only,
+                # so let satellites / IHL control inter-pop 1-h.
+                for _p_ in (self, pop2):
+                    if (not _p_.is_central_pop) and (not _p_.pf['pop_include_1h']):
+                        return 0.0
 
             iz = self.get_zindex(z)
             _fsel1 = self._get_fsel(fsel1, z=z)
