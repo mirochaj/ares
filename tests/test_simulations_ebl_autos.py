@@ -23,7 +23,9 @@ def test():
     sim = ares.simulations.Simulation(**pars)
 
     kwargs = {}
-    ell_modes = np.array([1e4])
+    # Do a few modes mostly so we can check values in absolute sense
+    # at a few points.
+    ell_modes = np.array([1e3, 1e4, 1e5])
     channels = np.array([[1, 1.05], [2., 2.05]])
     mask = {'mag': [('sdss_z', 16)]}
 
@@ -58,6 +60,37 @@ def test():
     # Terms must sum to the per-population totals.
     assert np.allclose(sim.ps_by_term.sum(axis=0), sim.ps_by_pop, rtol=1e-6)
 
+    ##
+    # Check D_ell values since we (roughly) know them from F25+
+    known_ell = [1e3, 1e4, 1e5]
+    known_Dell = [(1, 10), (10, 100), (1e3, np.inf)]
+    for i, _ell_ in enumerate(known_ell):
+        # Keeping interpolation here in case user changes `ell_modes` above
+        pred_Cell = np.interp(_ell_, ell_modes, ptot[:,0]) # use 1um
+        pred_Dell = _ell_ * (_ell_ + 1) * pred_Cell / 2. / np.pi
+
+        assert known_Dell[i][0] <= pred_Dell <= known_Dell[i][1], \
+            f"Error with EBL autos at ell={_ell_:.0f}: not in expected range!"
+
+    ##
+    # From here on, don't need to run all the modes.
+    # Just focus on ell=1e3 and slice through 0 for ptot 
+    ell_modes = np.array([ell_modes[0]])
+
+    ##
+    # Check internal cross: just cross both channels with first channel.
+    ptot_x = sim.get_ebl_ps(ell_modes,
+        waves=channels, waves2=np.array([channels[0]]*len(channels)),
+        masking_criteria=mask,
+        **kwargs)
+    
+    # We should recover the auto when wave2==wave1
+    assert np.allclose(ptot_x[0,0], ptot[0,0]), \
+        "Auto not recovered by internal cross when wave2=wave1!"
+    # Internal cross should be in the same kind of ballpark as the auto.
+    assert np.allclose(ptot_x[0,1], ptot[0,1], rtol=2), \
+        "Internal cross between 1 and 2 microns more than 2x different than auto!"
+    
     ##
     # Population split test
     pars_sfc = ares.util.ParameterBundle('mirocha2025:basic_settings')
@@ -110,6 +143,26 @@ def test():
     assert np.allclose(ptot_split_M, ptot_sfc), \
         "Issue with mass-split autos summing to full result!"
 
+    ##
+    # Check zero scatter vs. very very small scatter.
+    pars_zero_scat = pars_sfc.copy()
+    pars_zero_scat['pop_scatter_sfh{0}'] = 0
+    pars_small_scat = pars_sfc.copy()
+    pars_small_scat['pop_scatter_sfh{0}'] = 1e-4
+
+    sim_z = ares.simulations.Simulation(**pars_zero_scat)
+    sim_s = ares.simulations.Simulation(**pars_small_scat)
+    ptot_z = sim_z.get_ebl_ps(ell_modes,
+        waves=np.array([channels[0]]), 
+        masking_criteria=mask,
+        **kwargs)
+    ptot_s = sim_s.get_ebl_ps(ell_modes,
+        waves=np.array([channels[0]]), 
+        masking_criteria=mask,
+        **kwargs)
+    
+    assert np.allclose(ptot_z, ptot_s), \
+        "Issue with scatter!"
 
     
 

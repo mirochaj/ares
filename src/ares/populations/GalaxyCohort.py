@@ -4567,13 +4567,16 @@ class GalaxyCohort(GalaxyAggregate):
                 num[i] = np.trapezoid(dndlnm, dx=self.halos.dlnm) * dVdOmega
                     
         if zbin is not None:
-            
+            zlo, zhi = zbin
+            zlo = max(max(zlo, self.pf['final_redshift']), self.zdead)
+            zhi = min(min(zhi, self.pf['initial_redshift']), self.zform)
+
             # num will already be zero outside the zbin?
             # Not necessarily -- this is a way of adding a redshift selection
             # in post, e.g., you could do the mag selection once and then 
             # scan through redshift bins to determine counts in those bins.
             return integrate_with_subgrid_interp(self.halos.tab_z, num,
-                zbin[0], zbin[1])
+                zlo, zhi)
             #return np.trapezoid(num, x=self.halos.tab_z)
         else:
             return num
@@ -7456,6 +7459,9 @@ class GalaxyCohort(GalaxyAggregate):
         if prof is None:
             if self.pf['pop_prof_1h'] is not None:
                 prof = self.pf['pop_prof_1h']
+            else:
+                # Usual defaults
+                prof = 'delta' if self.is_central_pop else 'nfw'
 
         if prof == 'nfw':
             # Try to load lookup table.
@@ -7936,7 +7942,7 @@ class GalaxyCohort(GalaxyAggregate):
             _w2 = _fsel_j if same_object else _fsel2
 
             ##
-            # Always start with the DM halo abundance
+            # Always start with the (central) DM halo abundance
             dndlnm = self.halos.tab_dndlnm[iz].copy()
 
             # For centrals, modulate by occupation fraction and selection
@@ -7954,6 +7960,13 @@ class GalaxyCohort(GalaxyAggregate):
                 dndlnm *= self.tab_focc[iz] 
                 if isnum1 and (not same_object or isnum2):
                     dndlnm *= _fsel1[:,0]
+            elif pop2.is_central_pop:
+                # Recall that IHL is not is_central_pop
+                dndlnm *= pop2.tab_focc[iz] 
+                if isnum2:
+                    dndlnm *= _fsel2[:,0]
+
+            if self.is_central_pop:
             
                 ##
                 # Now, need to assign lum1 (or if isnum, <N>)
@@ -7998,11 +8011,10 @@ class GalaxyCohort(GalaxyAggregate):
                     lum1 = np.trapezoid(dndlnm_2d[:,:] * lum1_eff[None,:], 
                         dx=self.halos.dlnm, axis=1)
 
-            # This will be a delta function for centrals and NFW for sats
-            if self.is_central_pop:
-                uofk1 = self.get_prof(z, k, prof='delta')
-            else:
-                uofk1 = self.get_prof(z, k)
+            # This will be a delta function for centrals and NFW for sats,
+            # generally, though we do now have options to model resolved
+            # galaxy surface brightness profiles too ('einasto').
+            uofk1 = self.get_prof(z, k)
 
             ##
             # On to the intensity piece of the cross.

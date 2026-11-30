@@ -57,6 +57,51 @@ def test():
         I_num = np.trapezoid(dndlnm * lum_eff_num, x=np.log(Mh))
         assert abs(I_num / I_anl - 1) < 1e-2, \
             f"moment={n}: integrated mismatch {I_num/I_anl - 1:.2e}"
+        
+    ##
+    # Test some spectroscopic samples?
+    for sample in ['bgs', 'lrg', 'elg']:
+        fsel_0 = sim.pops[0].get_galaxy_subsample(
+            selection_criteria={'named': [f'desi_{sample}']})
+        fsel_1 = sim.pops[1].get_galaxy_subsample(
+            selection_criteria={'named': [f'desi_{sample}']})
+
+        dndzdV_0 = sim.pops[0].get_num_from_fsel(fsel_0, volume_density=1, zbin=None)
+        dndzdV_1 = sim.pops[1].get_num_from_fsel(fsel_1, volume_density=1, zbin=None)
+        dndzdOm_0 = sim.pops[0].get_num_from_fsel(fsel_0, volume_density=0, zbin=None)
+        dndzdOm_1 = sim.pops[1].get_num_from_fsel(fsel_1, volume_density=0, zbin=None)
+
+        # Check that samples span the right redshift range.
+        if sample == 'bgs':
+            zok = sim.pops[0].halos.tab_z <= 0.5
+            assert np.all(dndzdV_0[~zok] == 0), \
+                "Non-zero BGS counts at z > 0.5! (pop=0)"
+            assert np.all(dndzdV_1[~zok] == 0), \
+                "Non-zero BGS counts at z > 0.5! (pop=1)"
+        elif sample == 'lrg':
+            zok = np.logical_and(sim.pops[0].halos.tab_z > 0.4, 
+                                 sim.pops[0].halos.tab_z < 1)
+            assert np.all(dndzdV_0[~zok] == 0), \
+                "Non-zero LRG counts at z < 0.4 or z > 1! (pop=0)"
+            assert np.all(dndzdV_1[~zok] == 0), \
+                "Non-zero LRG counts at z < 0.4 or z > 1! (pop=1)"
+        elif sample == 'elg':
+            zok = sim.pops[0].halos.tab_z <= 1.6
+            assert np.all(dndzdV_0[~zok] == 0), \
+                "Non-zero ELG counts at z > 1.6! (pop=0)"
+            assert np.all(dndzdV_1[~zok] == 0), \
+                "Non-zero ELG counts at z > 1.6! (pop=1)"
+        else:
+            raise NotImplemented('Only know DESI samples for now!')
+        
+        ##
+        # Check that numbers are in the right ballpark?
+        if sample == 'bgs':
+            dndzdOm = sim.pops[0].get_num_from_fsel(fsel_0, volume_density=0, zbin=(0, 0.5)) \
+                    + sim.pops[1].get_num_from_fsel(fsel_1, volume_density=0, zbin=(0, 0.5))
+
+            assert 100 <= dndzdOm <= 1e3, \
+                "Failing very rough BGS number counts check!"
     
 
 if __name__ == '__main__':
