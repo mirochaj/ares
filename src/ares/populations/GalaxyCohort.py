@@ -7556,20 +7556,26 @@ class GalaxyCohort(GalaxyAggregate):
         ok = np.logical_and(self.halos.tab_M >= self.get_Mmin(z),
                                     lum > 0)
         
-        
         if fsel is None:
             fsel = np.ones_like(self.halos.tab_M)
+
+        # Only luminosity thresholds should clip the scatter. Edges of the
+        # populated mass range (lum == 0 outside it, and zeroed in
+        # Simulation.get_galaxy_subsample) are cuts in halo mass, not L.
+        # So only look at the window where lum > 0.
+        f_ok = fsel[ok]
+        l_ok = lum[ok]
 
         # If just zeros and ones, selection function is a tophat
         # or heaviside function, which opens up possibility of
         # analytic integrals.
-        if np.all(fsel == 0):
+        if (not np.any(ok)) or np.all(f_ok == 0):
             return np.zeros_like(self.halos.tab_M)
-        elif np.all(fsel == 1):
-            sigma = self.pf['pop_scatter_sfh']
-            return lum**n * np.exp(0.5 * n**2 * sigma**2)
+        elif np.all(f_ok == 1):
+            # (lum == 0 outside `ok`, so this is zero there)
+            return np.where(ok, lum**n, 0) * np.exp(0.5 * n**2 * sigma**2)
 
-        is_tophat_cut = np.unique(fsel).size <= 2
+        is_tophat_cut = np.unique(f_ok).size <= 2
         
         # If selection function doesn't hit any galaxies at this
         # redshift, the effective luminosity is just the luminosity
@@ -7578,16 +7584,16 @@ class GalaxyCohort(GalaxyAggregate):
         # for scattering out of selection window).
         if is_tophat_cut:
 
-            loc = np.argwhere(np.diff(fsel) != 0).ravel()
+            loc = np.flatnonzero(np.diff(f_ok) != 0)
             assert loc.size <= 2, \
                 "If is_tophat_cut, should only have two pts with non-zero derivative in fsel!"
 
             lum_lo, lum_hi = tiny_lum, np.inf
             for l in loc:
-                if fsel[l+1] > fsel[l]:   # 0 -> 1: lower edge
-                    lum_lo = lum[l+1]
+                if f_ok[l+1] > f_ok[l]:   # 0 -> 1: lower edge
+                    lum_lo = np.sqrt(l_ok[l] * l_ok[l+1])
                 else:                     # 1 -> 0: upper edge
-                    lum_hi = lum[l]
+                    lum_hi = np.sqrt(l_ok[l] * l_ok[l+1])
 
         ##  
         # avoid NaN
@@ -7767,8 +7773,7 @@ class GalaxyCohort(GalaxyAggregate):
         return f
 
     def get_ps_sh(self, z, k, wave1, wave2, isnum1=0, isnum2=0, 
-        fsel1=1, fsel2=1, pop2=None, 
-        selection_symmetric=False, masking_symmetric=True):
+        fsel1=1, fsel2=1, pop2=None):
         """
         Compute the shot power in 3-D.
         """
@@ -7819,34 +7824,13 @@ class GalaxyCohort(GalaxyAggregate):
             _fsel2 = pop2._get_fsel(fsel2, z=z)
             band2 = wave2 if type(wave2) not in numeric_types else None
 
-            # In the cross-shot regime, we ALWAYS need to use the 
-            # union of the selection function and mask. However,
-            # we keep the use of masking_symmetric essentially as a 
-            # null test, since the mask should take L->0 and effectively
-            # snuff out galaxies that _fsel_union would take care of.
-            _fsel_union = _fsel1 * _fsel2
-
-            # Non-standard option: only include luminosity of untargeted sources
-            if selection_symmetric == -1:
-                _fmask_union = (1 - _fsel1) * _fsel2
-            # Default: selection function has no impact on mask
-            elif selection_symmetric == 0:
-                _fmask_union = _fsel2
-            # Non-standard option: only include luminosity of targeted sources
-            elif selection_symmetric == 1:
-                _fmask_union = _fsel1 * _fsel2
-            else:
-                raise NotImplementedError('help')
+            # joint selection
+            _fsel_j = _fsel1 * _fsel2
 
             # Don't think we need is_diffuse here anymore
             if self.is_central_pop:
                 dndlnm = self.halos.tab_dndlnm[iz] * self.tab_focc[iz]
 
-                if masking_symmetric:
-                    dndlnm *= _fsel_union[:,0]
-                else:
-                    dndlnm *= _fsel1[:,0]
-                
                 lum_m = pop2.get_lum(z, x=wave2, band=band2, units='Angstrom', 
                     units_out='erg/s/Hz', total_sat=False,
                     selection_criteria=None)
@@ -7854,7 +7838,7 @@ class GalaxyCohort(GalaxyAggregate):
                 # We could also have passed fsel into the `get_lum` call
                 # if we wanted to. Both would yield an effective luminosity
                 # properly weighted over the PDF of L(M) and abundance.
-                lum = pop2.get_lum_eff(z, lum_m, _fmask_union[:,1])
+                lum = pop2.get_lum_eff(z, lum_m, _fsel_j[:,1])
 
                 f = dndlnm * lum
             else:
@@ -7866,18 +7850,13 @@ class GalaxyCohort(GalaxyAggregate):
                            * self.halos.tab_dndlnm_sub \
                            * focc[None,:] * fsurv[None,:]
 
-                if masking_symmetric:
-                    dndlnm_pre *= _fsel_union[:,0][None,:]
-                else:
-                    dndlnm_pre *= _fsel1[:,0][None,:]
-
                 # Latent assumption here is that satellites are
                 # agnostic about their central -- eventually could
                 # add another focc factor
                 lum_m = pop2.get_lum(z, x=wave2, band=band2, units='Angstrom', 
                     units_out='erg/s/Hz', total_sat=False,
                     selection_criteria=None)
-                lum = pop2.get_lum_eff(z, lum_m, _fmask_union[:,1])
+                lum = pop2.get_lum_eff(z, lum_m, _fsel_j[:,1])
 
                 # Here we're integrating over the m_sat dimension, leaving
                 # behind f = the luminosity-weighted number of satellites
@@ -7898,8 +7877,7 @@ class GalaxyCohort(GalaxyAggregate):
         return np.trapezoid(f, x=self.halos.tab_lnM)
     
     def get_ps_1h(self, z, k, wave1, wave2, isnum1=0, 
-        fsel1=1, isnum2=None, fsel2=None, pop2=None, 
-        selection_symmetric=False, masking_symmetric=True):
+        fsel1=1, isnum2=None, fsel2=None, pop2=None):
         """
         Compute the 1-halo power spectrum in 3-D.
         """
@@ -7947,19 +7925,15 @@ class GalaxyCohort(GalaxyAggregate):
             _fsel1 = self._get_fsel(fsel1, z=z)
             _fsel2 = pop2._get_fsel(fsel2, z=z)
 
-            _fsel_union = _fsel1 * _fsel2
+            # Same object on both sides (central x central, same pop; the gate
+            # above guarantees it): one joint window, applied once via get_lum_eff.
+            same_object = self.is_central_pop and pop2.is_central_pop
+            if same_object:
+                assert self.id_num == pop2.id_num_actual
             
-            # Non-standard option: only include luminosity of untargeted sources
-            if selection_symmetric == -1:
-                _fmask_union = (1 - _fsel1) * _fsel2
-            # Default: selection function has no impact on mask
-            elif selection_symmetric == 0:
-                _fmask_union = _fsel2
-            # Non-standard option: only include luminosity of targeted sources
-            elif selection_symmetric == 1:
-                _fmask_union = _fsel1 * _fsel2
-            else:
-                raise NotImplementedError('help')
+            _fsel_j = _fsel1 * _fsel2
+            _w1 = _fsel_j if same_object else _fsel1
+            _w2 = _fsel_j if same_object else _fsel2
 
             ##
             # Always start with the DM halo abundance
@@ -7977,9 +7951,9 @@ class GalaxyCohort(GalaxyAggregate):
             # to galaxy field.
             if self.is_central_pop:
                 # Recall that IHL is not is_central_pop
-                dndlnm *= self.tab_focc[iz] * _fsel1[:,0]
-                if masking_symmetric:
-                    dndlnm *= _fsel2[:,0]
+                dndlnm *= self.tab_focc[iz] 
+                if isnum1 and (not same_object or isnum2):
+                    dndlnm *= _fsel1[:,0]
             
                 ##
                 # Now, need to assign lum1 (or if isnum, <N>)
@@ -7997,20 +7971,18 @@ class GalaxyCohort(GalaxyAggregate):
                     band1 = wave1 if type(wave1) not in numeric_types else None
                     lum1_m = self.get_lum(z, x=wave1, band=band1, units='Angstrom', 
                         units_out='erg/s/Hz')
-                    lum1 = self.get_lum_eff(z, lum1_m, _fmask_union[:,1])
+                    lum1 = self.get_lum_eff(z, lum1_m, _w1[:,1])
             else:
                 focc = self.tab_focc[iz]
                 fsurv = self.tab_fsurv[iz]
                 dndlnm_2d = self.halos.tab_dndlnm_sub \
-                           * focc[None,:] * fsurv[None,:] \
-                           * _fsel1[:,0][None,:] 
+                           * focc[None,:] * fsurv[None,:]
+                           
                 # Doesn't matter if central is selected!
                 # Hence a single _fsel1 factor (not _fsel1^2)
                 
-                if masking_symmetric:
-                    dndlnm_2d *= _fsel2[:,0][None,:]
-
                 if isnum1:
+                    dndlnm_2d = dndlnm_2d * _fsel1[:,0][None,:]
                     # Latent assumption here is that satellites are
                     # agnostic about their central -- eventually could
                     # add another focc factor.
@@ -8021,7 +7993,7 @@ class GalaxyCohort(GalaxyAggregate):
                     lum1_m = self.get_lum(z, x=wave1, band=band1, units='Angstrom', 
                         units_out='erg/s/Hz', total_sat=False)
                     
-                    lum1_eff = self.get_lum_eff(z, lum1_m, _fmask_union[:,1])
+                    lum1_eff = self.get_lum_eff(z, lum1_m, _fsel1[:,1])
 
                     lum1 = np.trapezoid(dndlnm_2d[:,:] * lum1_eff[None,:], 
                         dx=self.halos.dlnm, axis=1)
@@ -8048,13 +8020,7 @@ class GalaxyCohort(GalaxyAggregate):
                     
                     # We only get 1-h contributions from halos whose corresponding
                     # `fsel1` values are > 0.
-                    if pop2.is_diffuse:
-                        # 
-                        #lum2 = lum2_m
-                        lum2 = pop2.get_lum_eff(z, lum2_m, _fmask_union[:,1])
-                    else:
-                        # 
-                        lum2 = pop2.get_lum_eff(z, lum2_m, _fmask_union[:,1])
+                    lum2 = pop2.get_lum_eff(z, lum2_m, _w2[:,1])
             else:
                 focc = pop2.tab_focc[iz]
                 fsurv = pop2.tab_fsurv[iz]
@@ -8063,9 +8029,8 @@ class GalaxyCohort(GalaxyAggregate):
 
                 # If isnum2, we're doing galaxy/galaxy autos
                 if isnum2:                    
-                    dndlnm_2d *= _fsel1[:,0][None,:]
-                    if masking_symmetric:
-                        dndlnm_2d *= _fsel2[:,0][None,:]
+                    dndlnm_2d *= _fsel2[:,0][None,:]
+                    
                     # Latent assumption here is that satellites are
                     # agnostic about their central -- eventually could
                     # add another focc factor.
@@ -8073,17 +8038,14 @@ class GalaxyCohort(GalaxyAggregate):
                     lum2 = np.trapezoid(dndlnm_2d, dx=self.halos.dlnm, axis=1)
                 # Otherwise, galaxy/EBL cross
                 else:
-                    # In this case satellites know about masking but not the
-                    # selection function.
-                    #dndlnm_2d *= _fsel2[:,0][None,:]
-
+                    
                     band2 = wave2 if type(wave2) not in numeric_types else None
                     lum2_m = pop2.get_lum(z, x=wave2, band=band2, units='Angstrom', 
                         units_out='erg/s/Hz', total_sat=False)
                     
                     # See not in central/diffuse block above about 
                     # _fsel1 NOT hitting the intensity field.
-                    lum2_eff = pop2.get_lum_eff(z, lum2_m, _fmask_union[:,1])
+                    lum2_eff = pop2.get_lum_eff(z, lum2_m, _fsel2[:,1])
 
                     lum2 = np.trapezoid(dndlnm_2d[:,:] * lum2_eff[None,:], 
                         dx=self.halos.dlnm, axis=1)
@@ -8097,8 +8059,7 @@ class GalaxyCohort(GalaxyAggregate):
         return np.trapezoid(f, x=self.halos.tab_lnM)
         
     def get_ps_2h(self, z, k, wave1, wave2, isnum1=0, isnum2=0, 
-        fsel1=1, fsel2=1, pop2=None, selection_symmetric=False, 
-        masking_symmetric=True):
+        fsel1=1, fsel2=1, pop2=None):
         """
         Compute the 2-halo power spectrum in 3-D.
         """
@@ -8113,43 +8074,9 @@ class GalaxyCohort(GalaxyAggregate):
         if is_inter_pop and (not pop2.pf['pop_include_2h']):
             return 0
 
-        # For crosses, may need combined mask
-        if isnum1 + isnum2 == 1:
-            # Note that isnum1=1 for crosses always
-
-            fsel_union = fsel1 * fsel2
-            # Non-standard option: only include luminosity of untargeted sources
-            if selection_symmetric == -1:
-                _fmask_union = (1 - fsel1) * fsel2
-            # Default: selection function has no impact on mask
-            elif selection_symmetric == 0:
-                _fmask_union = fsel2
-            # Non-standard option: only include luminosity of targeted sources
-            elif selection_symmetric == 1:
-                _fmask_union = fsel1 * fsel2
-            else:
-                raise NotImplementedError('help')
-        # intensity autos
-        elif isnum1 + isnum2 == 0:
-            fsel_union = np.minimum(fsel1, fsel2)#fsel1 * fsel2
-
-            if masking_symmetric:
-                _fmask_union = 1 - np.minimum(fsel1, fsel2)
-            else:
-                raise ValueError('Should always use symmetric_mask for intensity cross.')
-
-            #fsel_union = _fmask_union
-        else:
-            #fsel_union = fsel1 #* fsel2 if is_inter_pop else fsel1
-            # Why would this be 1?
-            #_fmask_union = 1
-            _fmask_union = fsel1 #* fsel2 if is_inter_pop else fsel2
-
-            fsel_union = np.minimum(fsel1, fsel2)
-            
         #
         f1 = self.get_ps_kernel(z, k, term=2, wave=wave1, 
-            isnum=isnum1, fsel=fsel_union)
+            isnum=isnum1, fsel=fsel1)
         
         iz = self.get_zindex(z)
         b_h = self.halos.tab_bias[iz]
@@ -8162,7 +8089,7 @@ class GalaxyCohort(GalaxyAggregate):
         if is_inter_pop:
             f2 = pop2.get_ps_kernel(z, k, term=2, wave=wave2,
                 isnum=isnum2, 
-                fsel=fsel_union)
+                fsel=fsel2)
 
             b_2 = np.trapezoid(b_h * f2, x=self.halos.tab_lnM)
             
@@ -8172,7 +8099,7 @@ class GalaxyCohort(GalaxyAggregate):
             else:
                 f2 = self.get_ps_kernel(z, k, term=2, wave=wave2,
                     isnum=isnum2, 
-                    fsel=fsel_union)
+                    fsel=fsel1)
 
                 b_2 = np.trapezoid(b_h * f2, x=self.halos.tab_lnM)
 
@@ -8284,12 +8211,13 @@ class GalaxyCohort(GalaxyAggregate):
             #pb.update(h)
         pb.finish()
 
+        if separate_terms:
+            return self._ps_obs_integrand_by_term
         return self._ps_obs_integrand
 
     def _get_ps_3d(self, z, scale, wave_obs1, wave_obs2, 
         include_shot=True, include_1h=True, include_2h=True, raw=False,
         isnum1=0, isnum2=0, fsel1=1, fsel2=1,
-        selection_symmetric=False, masking_symmetric=True,
         nebular_only=False, pop2=None, selection_criteria=None, 
         separate_terms=False):
         """
@@ -8347,8 +8275,6 @@ class GalaxyCohort(GalaxyAggregate):
                 #nebular_only=False, 
                 isnum1=isnum1, isnum2=isnum2, 
                 fsel1=fsel1, fsel2=fsel2,
-                selection_symmetric=selection_symmetric,
-                masking_symmetric=masking_symmetric,
                 pop2=pop2)
             ps3d += ps_2h
         else:
@@ -8359,8 +8285,6 @@ class GalaxyCohort(GalaxyAggregate):
                 #raw=self.pf['pop_1h_nebular_only'], 
                 isnum1=isnum1, isnum2=isnum2, 
                 fsel1=fsel1, fsel2=fsel2,
-                selection_symmetric=selection_symmetric,
-                masking_symmetric=masking_symmetric,
                 pop2=pop2)
             
             ps3d += ps_shot
@@ -8373,8 +8297,6 @@ class GalaxyCohort(GalaxyAggregate):
                 #nebular_only=self.pf['pop_1h_nebular_only'],
                 isnum1=isnum1, isnum2=isnum2, 
                 fsel1=fsel1, fsel2=fsel2,
-                selection_symmetric=selection_symmetric,
-                masking_symmetric=masking_symmetric,
                 pop2=pop2)
             
             ps3d += ps_1h
@@ -8390,7 +8312,6 @@ class GalaxyCohort(GalaxyAggregate):
     def get_xs_3d(self, scale, wave_obs, zg, scale_units='ell',
         isnum1=0, isnum2=1, 
         pop2=None, fsel1=None, fsel2=None, 
-        selection_symmetric=False, masking_symmetric=True, 
         use_pb=True, separate_terms=False, **kwargs):
         """
         Compute the cross-spectrum between EBL and target galaxy population.
@@ -8449,8 +8370,6 @@ class GalaxyCohort(GalaxyAggregate):
                     wave_obs, wave_obs2=wave_obs, 
                     isnum1=isnum1, isnum2=isnum2,
                     fsel1=fsel1, fsel2=fsel2, pop2=pop2,
-                    selection_symmetric=selection_symmetric,
-                    masking_symmetric=masking_symmetric,
                     separate_terms=separate_terms,
                     **kwargs)#, #raw=raw,
                     #nebular_only=nebular_only, #prof=prof)

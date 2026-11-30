@@ -650,16 +650,10 @@ class LightCone(object): # pragma: no cover
                 lognoise = np.random.normal(scale=sigma, size=_flux_.shape[0])
 
                 if is_photometry:
-                    noise = np.power(10, 
-                        np.log10(_flux_) + np.reshape(lognoise, _flux_.shape[0])[:,None]) \
-                        - _flux_
+                    _flux_ = _flux_ * np.exp(lognoise)[:,None]
                 else:
-                    noise = np.power(10, 
-                        np.log10(_flux_) + np.reshape(lognoise, _flux_.shape)) \
-                        - _flux_
+                    _flux_ = _flux_ * np.exp(np.reshape(lognoise, _flux_.shape))
                     
-                _flux_ += noise
-
             ##
             # Get geometric dilution factor
             d_corr = 1. / 4. / np.pi \

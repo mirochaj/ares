@@ -352,7 +352,7 @@ class Simulation(object):
 
         # Save redshift chunks
         ps_z = np.zeros((len(self.pops), len(self.pops),
-            len(scales), len(waves), zarr.size))
+            len(scales), len(waves), zarr.size, 3))
         
         # Generate masks first
         fmask = self.get_masks(masking_criteria, pops)
@@ -371,7 +371,7 @@ class Simulation(object):
                 # (symmetry about diagonal for intensity autos with wave1=wave2
                 # allows us to just record existing results and move on)
                 if is_autos and (j > i):
-                    ps_z[i,j,:,:,:] = ps_z[j,i,:,:,:]
+                    # We'll fill these elements when we're all done.
                     continue
 
                 # Honor user-supplied list of populations to include
@@ -383,6 +383,7 @@ class Simulation(object):
 
                     # Try to load from cache [optional]
                     if (cache_ipop_mtx is not None) and include_inter_pop:
+                        raise NotImplemented('need fixes to reflect split_by_term')
                         (_ell_, _chan_), _pz = cache_ipop_mtx
                         _npops = _pz.shape[0]
                         # If we're covered by the cache, use it
@@ -439,9 +440,10 @@ class Simulation(object):
 
                     ##
                     # Cross terms only from here on
-                    ps_z[i,j,:,k,:] = pop.get_ps_3d(scales,
+                    ps_z[i,j,:,k,:,:] = pop.get_ps_3d(scales,
                         wave_obs1=xmic[k], wave_obs2=xmic2[k],
                         fsel1=fsel1, fsel2=fsel2,
+                        separate_terms=1,
                         pop2=popx, **kwargs)
                     # Setting pop2 to None if i == j avoids recomputing
                     # the luminosity etc. inside other get_ps_* functions
@@ -455,8 +457,17 @@ class Simulation(object):
                 #    del pop.halos._tab_u_nfw
 
         ##
+        # For autos, need to fill in blank elements in the upper-half
+        # of the pop-pop matrix that are just duplicates of the
+        # lower half of the matrx.
+        if is_autos:
+            iu = np.triu_indices(len(self.pops), k=1)
+            ps_z[iu] = ps_z[(iu[1], iu[0])]
+
+        ##
         # Final step: integrate along redshift axis.
-        ps, ps_by_pop = self.get_limber_integral(ps_z, waves=xmic, waves2=xmic2)
+        ps, ps_by_pop = self.get_limber_integral(ps_z.sum(axis=-1), 
+            waves=xmic, waves2=xmic2)
 
         ##
         # Modify PS units before return
@@ -478,6 +489,8 @@ class Simulation(object):
 
         self.ps_by_pop = ps_by_pop
         self.ps_by_z = ps_z
+        self.ps_by_term = self.get_ps_by_term(ps_z, 
+            waves=xmic, waves2=xmic2)
 
         return ps
     
@@ -929,14 +942,27 @@ class Simulation(object):
 
                                 continue
 
+                        # masking_symmetric: a pop-i galaxy bright enough to be
+                        # masked is removed from the catalog. Fold pop i's *own*
+                        # mask into the galaxy window here (same as num_p above),
+                        # so get_ps_* never needs pop j's mask on the galaxy side.
+                        fsel_g = fsel1 * fsel1b if masking_symmetric else fsel1
+
+                        # Intensity window: pop j's unmasked sources, optionally
+                        # restricted to pop j's (un)targeted sources.
+                        if selection_symmetric == 1:
+                            fsel_I = fsel[j] * fsel2
+                        elif selection_symmetric == -1:
+                            fsel_I = (1 - fsel[j]) * fsel2
+                        else:
+                            fsel_I = fsel2
+
                         # (pops, pops, scales, waves, zbin, zall, terms)
                         ps_z[i,j,:,k,h,:,:] = pop.get_xs_3d(scales,
                             wave_obs=wave, zg=zbin, 
                             isnum1=1, isnum2=0,
-                            fsel1=fsel1, fsel2=fsel2,
+                            fsel1=fsel_g, fsel2=fsel_I,
                             pop2=popx, 
-                            selection_symmetric=selection_symmetric,
-                            masking_symmetric=masking_symmetric,
                             separate_terms=1,
                             **kwargs)
                         
@@ -976,18 +1002,20 @@ class Simulation(object):
 
         return ps
     
-    def get_ps_by_term(self, ps, waves, zbins, num_pz, by_pop=1):
+    def get_ps_by_term(self, ps, waves, zbins=None, num_pz=None, waves2=None,
+        by_pop=1):
+        assert ps.shape[-1] == 3
+
         # Keep a version integrated along z but still sorted by population
         ps_by_term = []
         for i in range(3):
-            _ps_, _ps_by_pop_ = self.get_limber_integral(ps[:,:,:,:,:,:,i],
-                waves=waves, zbins=zbins, num=num_pz)
+            _ps_, _ps_by_pop_ = self.get_limber_integral(ps[...,i],
+                waves=waves, waves2=waves2, zbins=zbins, num=num_pz)
             ps_by_term.append(_ps_by_pop_ if by_pop else _ps_)
 
         return np.array(ps_by_term)
     
     def get_galaxy_ps(self, scales, zbins, selection_criteria, 
-        masking_criteria=None, 
         wave_units='mic', flux_units='SI', pops=None,
         include_inter_pop=True, **kwargs):
         """
@@ -1088,7 +1116,7 @@ class Simulation(object):
 
             if np.all(fsel == 0):
                 print(f"No galaxies found satisfying selection!")
-                print(f"z={zbin}", selection_criteria)
+                print(f"z=({zlo:.3f}, {zhi:.3f})", selection_criteria)
                 continue
 
             for i, pop in enumerate(self.pops):
@@ -1098,8 +1126,10 @@ class Simulation(object):
                     if i not in pops:
                         continue
                                 
-                num_p[i,h,0] = self.pops[i].get_num_from_fsel(fsel[i], zbin=(zlo, zhi))
-                num_p[i,h,1] = self.pops[i].get_num_from_fsel(fsel[i], zbin=(zlo, zhi),
+                num_p[i,h,0] = self.pops[i].get_num_from_fsel(
+                    fsel[i], zbin=(zlo, zhi))
+                num_p[i,h,1] = self.pops[i].get_num_from_fsel(
+                    fsel[i], zbin=(zlo, zhi),
                     volume_density=0)
                 
                 for j, popx in enumerate(self.pops):
@@ -1113,18 +1143,27 @@ class Simulation(object):
                             continue
                     
                     ps_z[i,j,:,h,:] = pop.get_xs_3d(scales,
-                        wave_obs=None, zg=zbin, 
+                        wave_obs=None, zg=(zlo, zhi), 
                         isnum1=1, isnum2=1,
                         fsel1=fsel[i,:,:], fsel2=fsel[j,:,:],
                         pop2=popx, **kwargs)
-            
+                    
+        ##
+        # Need to backfill redundant elements
+        iu = np.triu_indices(len(self.pops), k=1)
+        ps_z[iu] = ps_z[(iu[1], iu[0])]
+
         ##
         #
         ps, ps_by_pop = self.get_limber_integral(ps_z, zbins=zbins, num=num_pz[:,:,0])
         
         ps += (1.  / num_p[:,:,1].sum(axis=0) / sqdeg_per_std)
 
-        for k in range(len(pops)):
+        for k in range(len(self.pops)):
+            if pops is not None:
+                if k not in pops:
+                    continue
+                
             ps_by_pop[k,k,:,:] += (1. / num_p[k,:,1] / sqdeg_per_std)
 
         self.gg_by_pop = ps_by_pop
