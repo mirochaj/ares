@@ -90,8 +90,25 @@ def test():
         masking_criteria=mask,
         **kwargs)
     
-    assert np.allclose(ptot_split, ptot_sfc)
+    assert np.allclose(ptot_split, ptot_sfc), \
+        "Issue with pop-split autos summing to full result!"
+
+    ##
+    # Same idea but with different mass ranges
+    pars_split_M = pars_split.copy()
+    pars_split_M['pop_focc{0}'] = 1
+    pars_split_M['pop_focc{1}'] = 1
+    pars_split_M['pop_Mmax{0}'] = 1e11
+    pars_split_M['pop_Mmin{1}'] = 1e11
     
+    sim = ares.simulations.Simulation(**pars_split_M)
+    ptot_split_M = sim.get_ebl_ps(ell_modes,
+        waves=np.array([channels[0]]), 
+        masking_criteria=mask,
+        **kwargs)
+    
+    assert np.allclose(ptot_split_M, ptot_sfc), \
+        "Issue with mass-split autos summing to full result!"
 
 
     
