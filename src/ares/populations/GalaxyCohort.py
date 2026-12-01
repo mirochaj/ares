@@ -4143,11 +4143,14 @@ class GalaxyCohort(GalaxyAggregate):
             ##
             # If using simple mag cut, we can do this 
             # analytically at each z.
-          
-            fsel[:,0] = \
-                0.5 * erfc((mu - ln_lum_hi) / sigma / root2) \
-              - 0.5 * erfc((mu - ln_lum_lo) / sigma / root2)
-            
+            # Just be careful to check for 0 and inf 
+            # to avoid NaNs
+            p_hi = 1 if np.isinf(lum_hi) else \
+                0.5 * erfc((mu - ln_lum_hi) / sigma / root2)
+            p_lo = 0 if lum_lo == 0 else \
+                0.5 * erfc((mu - ln_lum_lo) / sigma / root2)
+            fsel[:,0] = p_hi - p_lo
+
         return fsel
     
     def get_galaxy_subsample(self, selection_criteria=None, z=None, return_fraction=True, 
@@ -6346,7 +6349,7 @@ class GalaxyCohort(GalaxyAggregate):
                 for i, _z_ in enumerate(self.halos.tab_z):
                     self._tab_fstar_[i] = self.get_sfe(z=_z_, Mh=self.halos.tab_M)
             else:
-                self._tab_fstar_ = self.get_sfe(z=xx, Mh=yy)
+                self._tab_fstar_ = self.get_sfe(z=xx, Mh=yy) * np.ones_like(yy)
 
         return self._tab_fstar_
 
@@ -7560,7 +7563,7 @@ class GalaxyCohort(GalaxyAggregate):
             return lum**n
         
         ok = np.logical_and(self.halos.tab_M >= self.get_Mmin(z),
-                                    lum > 0)
+                                    lum > tiny_lum)
         
         if fsel is None:
             fsel = np.ones_like(self.halos.tab_M)
@@ -8393,7 +8396,7 @@ class GalaxyCohort(GalaxyAggregate):
                     integrand[i] = result
 
                 if np.isnan(integrand[i]):
-                    print('does this ever happen?')
+                    raise ValueError("Got NaNs in our Limber integrand!")
                     integrand[i] = 0
 
             xs_obs_integrand[h,:] = integrand.copy()

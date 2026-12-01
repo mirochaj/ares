@@ -71,7 +71,34 @@ def test():
 
         assert known_Dell[i][0] <= pred_Dell <= known_Dell[i][1], \
             f"Error with EBL autos at ell={_ell_:.0f}: not in expected range!"
+        
+    ##
+    # Check that we can use the cache and add IHL and get
+    # (a) the same result excluding IHL and (b) boosted
+    # power on large scales with IHL.
+    ptot_cache = sim.get_ebl_ps(ell_modes,
+        waves=channels, 
+        masking_criteria=mask,
+        cache_ipop_mtx=((ell_modes, channels), sim.ps_by_z),
+        **kwargs)
+    
+    assert np.allclose(ptot_cache, ptot)
 
+    ihl = ares.util.ParameterBundle('mirocha2025:ihl_fid')
+    ihl.num = 4
+    pars_wihl = pars.copy()
+    pars_wihl.update(ihl)
+    sim_wihl = ares.simulations.Simulation(**pars_wihl)
+    ptot_wihl = sim_wihl.get_ebl_ps(ell_modes,
+        waves=channels, 
+        masking_criteria=mask,
+        cache_ipop_mtx=((ell_modes, channels), sim.ps_by_z),
+        **kwargs)
+    
+    assert np.all(ptot_wihl >= ptot), \
+        "Adding IHL can only boost auto power"
+    
+    
     ##
     # From here on, don't need to run all the modes.
     # Just focus on ell=1e3 and slice through 0 for ptot 

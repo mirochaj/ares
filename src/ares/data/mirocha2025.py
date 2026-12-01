@@ -377,6 +377,22 @@ ihl_b19['pq_func_par2[50]'] = 14.1
 ihl_b19['pq_func_par3[50]'] = -0.8
 ihl_b19['pq_val_ceil[50]'] = 0.99
 
+ihl_fid = ihl_p07.copy()
+ihl_fid['pop_age'] = 2e3
+ihl_fid['pop_ihl_definition'] = 2
+ihl_fid['pq_val_ceil[50]'] = np.inf
+ihl_fid['pq_func[50]'] = 'logtanh_abs_evolMFCW'
+ihl_fid['pq_func_par0[50]'] = 3     #
+ihl_fid['pq_func_par1[50]'] = 0     # 0 by default
+ihl_fid['pq_func_par2[50]'] = 14    # 13.6 by default
+ihl_fid['pq_func_par3[50]'] = -1.   # -1 by default
+ihl_fid['pq_func_par4[50]'] = 1     # 1+z pivot
+ihl_fid['pq_func_par5[50]'] = 0
+ihl_fid['pq_func_par6[50]'] = 0
+ihl_fid['pq_func_par7[50]'] = 0
+ihl_fid['pq_func_par8[50]'] = 0
+ihl_fid['pq_val_ceil[50]'] = np.inf
+
 satellites_sf = centrals_sf.copy()
 satellites_sf['pop_Mmin'] = 'pop_Mmin{0}'
 satellites_sf['pop_focc'] = 'link:focc:0'

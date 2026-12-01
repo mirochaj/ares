@@ -253,6 +253,11 @@ class Simulation(object):
         include_inter_pop : bool
             This flag determines whether "inter-population cross terms" are
             included in the calculation.
+        cache_ipop_mtx : tuple
+            If provided, the results of a previous run some "core group" of
+            source populations that are also being run here. Allows us
+            to simply read-in the results and move on to new source populations.
+            Structure: ((ell modes, channels), ps_by_z from previous run)
         wave_units : str
             Current options: 'eV', 'microns', 'Ang'
         flux_units : str
@@ -383,7 +388,6 @@ class Simulation(object):
 
                     # Try to load from cache [optional]
                     if (cache_ipop_mtx is not None) and include_inter_pop:
-                        raise NotImplemented('need fixes to reflect split_by_term')
                         (_ell_, _chan_), _pz = cache_ipop_mtx
                         _npops = _pz.shape[0]
                         # If we're covered by the cache, use it
@@ -406,29 +410,19 @@ class Simulation(object):
                             
                             if (_ell_.size == scales.size) \
                                 and np.allclose(_ell_, scales):
-                                ps_z[i,j,:,k,:] = _pz[i,j,:,_k_,:] / to_ps_units / to_ps_units2
+                                ps_z[i,j,:,k,:,:] = _pz[i,j,:,_k_,:] / to_ps_units / to_ps_units2
                             else:
                                 for ll, _l_ in enumerate(scales):
                                     iell = np.argmin(np.abs(_l_ - _ell_))
                                     assert _ell_[iell] == _l_, \
                                         f"Closest cached scale is not a match! {scales[iell]} v {_l_}"
-                                    ps_z[i,j,ll,k,:] = _pz[i,j,iell,_k_,:] / to_ps_units / to_ps_units2
+                                    ps_z[i,j,ll,k,:,:] = _pz[i,j,iell,_k_,:,:] / to_ps_units / to_ps_units2
                             continue
 
                     if type(masking_criteria) in [dict, NoneType]:
                         fsel1 = 1-fmask[i]
                     else:
                         fsel1 = 1-fmask[k][i]
-
-                    # Will default to 1h + 2h + shot
-                    #if j == i:
-                    #    ps_z[i,j,:,k,:] = pop.get_ps_3d(scales,
-                    #        wave_obs1=xmic[k], wave_obs2=xmic2[k],
-                    #        fsel1=fsel1,
-                    #        **kwargs)
-                    #    #ps[i,:,k] = px[i,j,:,k]
-                    #    #ps_z[i,i,:,k,:] = px[i,j,:,k]#pop._ps_obs_integrand.copy()
-                    #    continue
 
                     if not include_inter_pop:
                         continue
@@ -445,11 +439,7 @@ class Simulation(object):
                         fsel1=fsel1, fsel2=fsel2,
                         separate_terms=1,
                         pop2=popx, **kwargs)
-                    # Setting pop2 to None if i == j avoids recomputing
-                    # the luminosity etc. inside other get_ps_* functions
-                    # However, I don't think we'll ever get to this
-                    # line if i == j, but doesn't hurt I guess
-                    #ps_z[i,j,:,k,:] = pop._ps_obs_integrand.copy()
+                    
 
                 ##
                 # Clear out some memory -- u(k|M) tabs can be big.
@@ -475,13 +465,10 @@ class Simulation(object):
         # potentially times intensity or intensity squared for EBL/galaxy 
         # crosses and EBL autos.
         # We get another factor of cMpc^-1 from integrating along the LoS.
-        # 
         ps_z *= to_ps_units * to_ps_units2
         ps *= to_ps_units * to_ps_units2
         ps_by_pop *= to_ps_units * to_ps_units2
         
-        ##
-        # Add shot by hand
 
         if pops is None:
             hist = self.history # poke
@@ -804,7 +791,7 @@ class Simulation(object):
 
             fsel_allz = self.get_galaxy_subsample(
                 selection_criteria=_sel, 
-                pops=pops)
+                pops=pops, logic='and')
         
         # Get full z-dependent number density
         num_pz = np.zeros((len(self.pops), len(waves), len(zarr)))
@@ -1015,6 +1002,60 @@ class Simulation(object):
 
         return np.array(ps_by_term)
     
+    def get_stack(self, channels, pops=None):
+        """
+        Compute the mean spectrum of galaxies in selection.
+        
+        :param self: Description
+        """
+        zarr = self.pops[0].halos.tab_z
+        dz = self.pops[0].halos.tab_dz
+
+        num_by_z = np.zeros_like(zarr)
+        flux_by_z = np.zeros_like(zarr)
+
+        ##
+        # Need a few things
+        
+        d = np.array([self.cosm.get_dist_los_comoving(0., z) for z in zarr])
+        #d = np.array([sim.cosm.get_luminosity_distance(z) for z in zarr])
+        nu = c / (channels[0].mean() * 1e-4)
+        
+        vol = np.zeros_like(zarr)
+
+        for i, z in enumerate(zarr):
+        
+            # Volume in this shell [cMpc^3 / deg^2]
+            vol[i] = self.cosm.ProjectedVolume(z, angle=1., dz=dz[i])
+        
+            # Rest wavelength 
+            lam_rest = channels[0]/(1.+z)
+        
+            lum = self.pops[0].get_lum(z, band=tuple(lam_rest), units='microns', units_out='erg/s/hz')
+            flux = lum / (1 + z) / 4 / np.pi / d[i]**2
+        
+            ok = lum > 0
+        
+            if not np.any(ok):
+                continue
+            
+            focc = sim.pops[0].tab_focc[i]
+            num_by_z[i] = np.trapezoid(sim.pops[0].halos.tab_dndlnm[i,ok==1] * focc[ok==1] * vol[i] * sqdeg_per_std, 
+                x=sim.pops[0].halos.tab_lnM[ok==1])
+            
+            flux_by_z[i] = np.trapezoid(sim.pops[0].halos.tab_dndlnm[i,ok==1] * focc[ok==1] * vol[i] * sqdeg_per_std * flux[ok==1], 
+                x=sim.pops[0].halos.tab_lnM[ok==1])
+
+
+            # Converting from erg/s/cm^2 to nW / m^2
+            flux_norm = nu * 1e4 / erg_per_s_per_nW
+            
+            numtot = integrate_with_subgrid_interp(zarr, num_by_z / dz, zlim[0], zlim[1]) 
+            stack = integrate_with_subgrid_interp(zarr, flux_norm * flux_by_z / dz, zlim[0], zlim[1]) / numtot
+            fluxtot = integrate_with_subgrid_interp(zarr, flux_norm * flux_by_z / dz, zlim[0], zlim[1])
+
+            return stack
+        
     def get_galaxy_ps(self, scales, zbins, selection_criteria, 
         wave_units='mic', flux_units='SI', pops=None,
         include_inter_pop=True, **kwargs):
@@ -1163,7 +1204,7 @@ class Simulation(object):
             if pops is not None:
                 if k not in pops:
                     continue
-                
+
             ps_by_pop[k,k,:,:] += (1. / num_p[k,:,1] / sqdeg_per_std)
 
         self.gg_by_pop = ps_by_pop

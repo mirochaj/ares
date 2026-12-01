@@ -35,8 +35,6 @@ def test():
         selection_criteria=selection, 
         masking_criteria=mask,
         cache_ipop_mtx=None,
-        selection_symmetric=1, 
-        masking_symmetric=1,
         **kwargs)
     
     ##
@@ -66,6 +64,36 @@ def test():
     assert np.all(crossword == p_1m1w1z_bin), \
        f"Issue with galaxy/EBL cross-correlation crossword! bad elements = {bad}"
 
+    ##
+    # Check that we can use the cache and add IHL and get
+    # (a) the same result excluding IHL and (b) boosted
+    # power on large scales with IHL.
+    ptot_cache = sim.get_ebl_x_galaxies(ell_modes,
+        waves=channels, 
+        zbins=zbins,
+        selection_criteria=selection, 
+        masking_criteria=mask,
+        cache_ipop_mtx=((ell_modes, channels, zbins), sim.xs_by_z),
+        **kwargs)
+    
+    assert np.allclose(ptot_cache, ptot)
+
+    ihl = ares.util.ParameterBundle('mirocha2025:ihl_fid')
+    ihl.num = 4
+    pars_wihl = pars.copy()
+    pars_wihl.update(ihl)
+    sim_wihl = ares.simulations.Simulation(**pars_wihl)
+    ptot_wihl = sim_wihl.get_ebl_x_galaxies(ell_modes,
+        waves=channels, 
+        zbins=zbins,
+        selection_criteria=selection, 
+        masking_criteria=mask,
+        cache_ipop_mtx=((ell_modes, channels, zbins), sim.xs_by_z),
+        **kwargs)
+    
+    assert np.all(ptot_wihl >= ptot), \
+        "Adding IHL can only boost cross power"
+
     
     ##
     # Could check that we can recover ptot from Limber integrals
@@ -86,8 +114,6 @@ def test():
         selection_criteria=selection, 
         masking_criteria=mask,
         cache_ipop_mtx=None,
-        selection_symmetric=1, 
-        masking_symmetric=1,
         **kwargs)
     
     print(ptot_1z_a, ptot_1z_b[0,0,0])
@@ -95,6 +121,36 @@ def test():
     assert np.allclose(ptot_1z_a, ptot_1z_b[0,0,0], rtol=1e-3), \
         "Fails reconstruction of C_ell in broad bin from sum of narrow bins!"
     
+
+    ##
+    # Check for consistency with gg and II by imposing
+    # toy model where n=1, b=1, focc=1, and L(m) is constant
+    #pars_toy = ares.util.ParameterBundle('mirocha2025:basic_settings')
+    #p_focc1 = ares.util.ParameterBundle('mirocha2025:centrals_sf')
+    #p_focc1.num = 0
+    #pars_toy.update(p_focc1)
+    #pars_toy['pop_focc{0}'] = 1
+    #pars_toy['pop_fstar{0}'] = 0.1
+    #pars_toy['pop_sfr{0}'] = 1.
+    #pars_toy['halo_bias'] = False
+    #pars_toy.update(ares.util.ParameterBundle('mirocha2025:no_sed_modeling'))
+#
+    #pars_toy['progress_bar'] = False
+#
+    ## Slightly harder part: use a flat spectrum
+    #pars_toy['pop_sed{0}'] = 'pl'
+    #pars_toy['pop_alpha{0}'] = 0
+    #sim_toy = ares.simulations.Simulation(**pars_toy)
+#
+    #ptot = sim_toy.get_ebl_x_galaxies(ell_modes,
+    #    waves=channels, 
+    #    zbins=zbins,
+    #    selection_criteria=selection, 
+    #    masking_criteria=mask,
+    #    cache_ipop_mtx=None,
+    #    **kwargs)
+
+
 
 if __name__ == '__main__':
     test()
