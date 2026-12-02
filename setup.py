@@ -1,37 +1,52 @@
 #!/usr/bin/env python
-from __future__ import print_function
-import os
+"""
+Description: Installs ARES.
+"""
 
-try:
-    from setuptools import setup
-except ImportError:
-    from distutils.core import setup
+from setuptools import setup, find_packages
 
-setup(name='ares',
-      version='0.1',
-      description='Accelerated Reionization Era Simulations',
-      author='Jordan Mirocha',
-      author_email='mirochaj@gmail.com',
-      url='https://github.com/mirochaj/ares',
-      packages=['ares', 'ares.analysis', 'ares.data', 'ares.simulations', 'ares.obs',
-       'ares.populations', 'ares.util', 'ares.solvers', 'ares.static',
-       'ares.sources', 'ares.physics', 'ares.inference', 'ares.phenom'],
-     )
+setup(
+    name='ares',
+    version='0.1',
+    description='Accelerated Reionization Era Simulations',
+    author='Jordan Mirocha',
+    author_email='mirochaj@gmail.com',
+    url='https://github.com/mirochaj/ares',
 
-# Try to set up $HOME/.ares
-HOME = os.getenv('HOME')
-if not os.path.exists('{!s}/.ares'.format(HOME)):
-    try:
-        os.mkdir('{!s}/.ares'.format(HOME))
-    except:
-        pass
+    packages=find_packages(
+        include=['ares', 'ares.*']
+    ),
 
-# Create files for defaults and labels in HOME directory
-for fn in ['defaults', 'labels']:
-    if not os.path.exists('{0!s}/.ares/{1!s}.py'.format(HOME, fn)):
-        try:
-            f = open('{0!s}/.ares/{1!s}.py'.format(HOME, fn), 'w')
-            print("pf = {}", file=f)
-            f.close()
-        except:
-            pass
+    python_requires='>=3.12',
+
+    install_requires=[
+        'numpy>=2.0',
+        'scipy>=1.15',
+        'matplotlib',
+        'h5py>=3',
+        'camb',
+        'hmf',
+        'mpmath',
+        'progressbar2',
+    ],
+
+    extras_require={
+        'mpi': [
+            'mpi4py',
+            'dill',
+        ],
+        'parallel': [
+            'pymp-pypi',
+        ],
+        'inference': [
+            'distpy @ git+https://github.com/daba9359/distpy.git@David_Update',
+            'emcee==2.2.1',
+        ],
+        'survey': [
+            'pandas',
+        ],
+        'halo': [
+            'hankel',
+        ],
+    },
+)
