@@ -718,25 +718,33 @@ class UniformBackground(object):
         """
         if kwargs['zone'] in ['igm', 'both']:
 
+            ## Updated code Nov 20th 2026 to reflect changes in numpy 2.x
+            ion_rate = self.volume.IonizationRateIGM(
+                z, species=j, popid=i, band=k, **kwargs
+            )
 
-            self.k_ion[i,0,j] += \
-                self.volume.IonizationRateIGM(z, species=j, popid=i,
-                band=k, **kwargs)
-            self.k_heat[i,0,j] += \
-                self.volume.HeatingRate(z, species=j, popid=i,
-                band=k, **kwargs)
+            self.k_ion[i,0,j] += np.asarray(ion_rate).item()
+            ## Updated code Nov 20th 2026 to reflect changes in numpy 2.x
+            heat_rate = self.volume.HeatingRate(
+                z, species=j, popid=i, band=k, **kwargs
+            )
+
+            self.k_heat[i,0,j] += np.asarray(heat_rate).item()
 
             for h, donor in enumerate(self.grid.absorbers):
-                self.k_ion2[i,0,j,h] += \
-                    self.volume.SecondaryIonizationRateIGM(z,
-                    species=j, donor=h, popid=i, band=k, **kwargs)
+                ## Updated code Nov 20th 2026 to reflect changes in numpy 2.x
+                secondary_rate = self.volume.SecondaryIonizationRateIGM(
+                    z, species=j, donor=h, popid=i, band=k, **kwargs
+                )
+                self.k_ion2[i,0,j,h] += np.asarray(secondary_rate).item()
 
         elif kwargs['zone'] in ['cgm', 'both']:
 
             Gamma = self.volume.IonizationRateCGM(z, species=j, popid=i,
                 band=k, **kwargs)
 
-            self.k_ion[i,0,j] += Gamma
+            ## Updated code Nov 20th 2026 to reflect changes in numpy 2.x
+            self.k_ion[i,0,j] += np.asarray(Gamma).item()
 
     def LymanWernerFlux(self, z, E=None, popid=0, **kwargs):
         """
