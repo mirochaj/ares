@@ -4,6 +4,7 @@ Description: Installs ARES.
 """
 
 from setuptools import setup, find_packages
+from pathlib import Path
 
 setup(
     name='ares',
@@ -16,6 +17,9 @@ setup(
     packages=find_packages(
         include=['ares', 'ares.*']
     ),
+
+    package_data={'ares.data': [str(p.relative_to('ares/data')) for p in Path('ares/data/resources').rglob('*') if p.is_file()]},
+    entry_points={'console_scripts': ['ares-download-data=ares.data.download:main']},
 
     python_requires='>=3.12',
 
