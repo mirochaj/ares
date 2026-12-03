@@ -73,9 +73,10 @@ def copy_new(source, dest):
             temporary.unlink(missing_ok=True)
 
 
-def merge(source, target):
+def merge(source, target, preserve_bundled=None):
     """Copy only absent files; never replace existing user data."""
     records = {}
+    preserve_bundled = preserve_bundled or {}
     for p in sorted(source.rglob('*')):
         if not p.is_file():
             continue
@@ -84,6 +85,11 @@ def merge(source, target):
         dest.parent.mkdir(parents=True, exist_ok=True)
         if dest.exists():
             if not dest.is_file() or digest(dest) != digest(p):
+                bundled = preserve_bundled.get(rel.as_posix())
+                if (bundled is not None and bundled.is_file() and dest.is_file()
+                        and digest(dest) == digest(bundled)):
+                    print(f'Preserving bundled configuration: {dest}')
+                    continue
                 raise FileExistsError(f'Existing file differs: {dest}; choose a separate data root')
         else:
             copy_new(p, dest)
@@ -153,7 +159,13 @@ def install(root, dataset, url, name):
         if dataset == 'secondary_electrons':
             script = Path(__file__).parent / 'resources/input/secondary_electrons/read_FJS10.py'
             subprocess.run([sys.executable, str(script)], cwd=extracted, check=True)
-        records = merge(extracted, root / 'input' / dataset)
+        # Planck archives also ship a configuration script that ARES bundles.
+        # Keep the exact bundled copy; never exempt modified user files or tables.
+        preserve = {}
+        if dataset == 'planck':
+            rel = 'config/settings_planck_Dec17.py'
+            preserve[rel] = Path(__file__).parent / 'resources/input/planck' / rel
+        records = merge(extracted, root / 'input' / dataset, preserve)
         if not records:
             raise ValueError('No files extracted')
         receipt = receipt_path(root, dataset, name)

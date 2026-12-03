@@ -31,6 +31,29 @@ class DownloaderTests(unittest.TestCase):
                     d.install(root, 'wfc3', 'https://example.invalid/IR.zip', 'IR.zip')
             self.assertEqual(p.read_text(), 'custom')
 
+    def test_preserve_bundled_planck_configuration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            d.seed_resources(root)
+            rel = 'config/settings_planck_Dec17.py'
+            config = root / 'input/planck' / rel
+            original = config.read_bytes()
+            name = 'COM_CosmoParams_base-plikHM-TTTEEE-lowl-lowE_R3.00.zip'
+            bestfit = 'base/plikHM_TTTEEE_lowl_lowE/base_plikHM_TTTEEE_lowl_lowE.minimum'
+            def fake_fetch(url, path):
+                with zipfile.ZipFile(path, 'w') as z:
+                    z.writestr(rel, 'different archive configuration')
+                    z.writestr(bestfit, 'test parameters')
+            with patch.object(d, 'fetch', side_effect=fake_fetch):
+                d.install(root, 'planck', 'https://example.invalid/test.zip', name)
+                self.assertTrue(d.status(root, 'planck', name, True))
+                self.assertEqual(config.read_bytes(), original)
+                d.receipt_path(root, 'planck', name).unlink()
+                config.write_text('user modification')
+                with self.assertRaises(FileExistsError):
+                    d.install(root, 'planck', 'https://example.invalid/test.zip', name)
+                self.assertEqual(config.read_text(), 'user modification')
+
     def test_archive_traversal(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
