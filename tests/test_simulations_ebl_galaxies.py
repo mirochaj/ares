@@ -59,6 +59,28 @@ def test():
             f"moment={n}: integrated mismatch {I_num/I_anl - 1:.2e}"
         
     ##
+    # Check that window / selection / masking work they way they should
+    zsel = {'z': (0.05, 0.25)}
+    
+    # Route A: select m < 19.5, mask m < 16
+    wA = sim.get_catalog_window(
+        selection_criteria={'mag': [('sdss_z', 19.5)], 'z': (0.05, 0.25)},
+        masking_criteria={'mag': [('sdss_z', 16)]})
+    
+    # Route B: select 16 < m < 19.5 directly
+    wB = sim.get_catalog_window({'mag': [('sdss_z', (16, 19.5))], 'z': (0.05, 0.25)})
+    
+    # Route C: select m < 19.5, mask everything outside (16, 19.5)
+    wC = sim.get_catalog_window(
+        selection_criteria={'mag': [('sdss_z', 19.5)], 'z': (0.05, 0.25)},
+        masking_criteria={'mag': [('sdss_z', (-np.inf, 16)), ('sdss_z', (19.5, np.inf))]})
+
+    assert np.any(wB[...,0] > 0), "Empty catalog window!"
+    assert np.allclose(wA, wB, atol=1e-10), "select+mask != tophat selection"
+    assert np.allclose(wC, wB, atol=1e-10), "select+two-sided mask != tophat selection"
+    
+        
+    ##
     # Test some spectroscopic samples?
     for sample in ['bgs', 'lrg', 'elg']:
         fsel_0 = sim.pops[0].get_galaxy_subsample(

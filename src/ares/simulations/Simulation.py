@@ -793,6 +793,15 @@ class Simulation(object):
                 selection_criteria=_sel, 
                 pops=pops, logic='and')
         
+        if common_mask:
+            fgal_allz = [self.get_catalog_window(_sel, masking_criteria,
+                pops=pops, masking_symmetric=masking_symmetric)]
+        else:
+            fgal_allz = [self.get_catalog_window(_sel, m, pops=pops,
+                masking_symmetric=masking_symmetric) for m in masking_criteria]
+        
+        kc = lambda k: 0 if common_mask else k   # channel -> window index
+
         # Get full z-dependent number density
         num_pz = np.zeros((len(self.pops), len(waves), len(zarr)))
 
@@ -803,19 +812,26 @@ class Simulation(object):
                 if i not in pops:
                     continue
                 
-            if common_mask:
-                num_i = self.pops[i].get_num_from_fsel(
-                    fsel_allz[i] * (1 - fmask[i]) if masking_symmetric \
-                    else fsel_allz[i] 
-                )
-                for k in range(len(waves)):
-                    num_pz[i,k,:] = num_i.copy()
-            else:
-                for k in range(len(waves)):
-                    num_pz[i,k,:] = self.pops[i].get_num_from_fsel(
-                        fsel_allz[i] * (1 - fmask[k,i]) if masking_symmetric \
-                        else fsel_allz[i]
-                    )
+            #if common_mask:
+            #    num_i = self.pops[i].get_num_from_fsel(
+            #        fsel_allz[i] * (1 - fmask[i]) if masking_symmetric \
+            #        else fsel_allz[i] 
+            #    )
+            #    for k in range(len(waves)):
+            #        num_pz[i,k,:] = num_i.copy()
+            #else:
+            #    for k in range(len(waves)):
+            #        num_pz[i,k,:] = self.pops[i].get_num_from_fsel(
+            #            fsel_allz[i] * (1 - fmask[k,i]) if masking_symmetric \
+            #            else fsel_allz[i]
+            #        )
+
+            for k in range(len(waves)):
+                if common_mask and k > 0:
+                    num_pz[i,k,:] = num_pz[i,0,:]
+                    continue
+                num_pz[i,k,:] = self.pops[i].get_num_from_fsel(
+                    fgal_allz[kc(k)][i])
 
         ##
         # Now get Limber integrand for each zbin/channel pair.
@@ -860,6 +876,10 @@ class Simulation(object):
 
             fsel = np.array(fsel)
 
+            zkeep = np.logical_and(zarr >= zlo_ext, zarr <= zhi_ext)
+            fgal = [f * zkeep[None,:,None,None] for f in fgal_allz]
+
+
             if np.all(fsel == 0):
                 if self.pf['verbose']:
                      print(f"! No galaxies found satisfying selection!")
@@ -887,19 +907,18 @@ class Simulation(object):
 
                     for k, wave in enumerate(waves):
                         if common_mask:
-                            fsel1b = 1 - fmask[i] 
+                            #fsel1b = 1 - fmask[i] 
                             fsel2  = 1 - fmask[j]
                         else:
-                            fsel1b = 1 - fmask[k][i] 
+                            #fsel1b = 1 - fmask[k][i] 
                             fsel2  = 1 - fmask[k][j]
 
                         if j == 0:
                             num_p[i,k,h,0] = self.pops[i].get_num_from_fsel(
-                                fsel1 * fsel1b if masking_symmetric else fsel1, 
-                                zbin=(zlo, zhi))
+                                fgal[kc(k)][i], zbin=(zlo, zhi))
                             num_p[i,k,h,1] = self.pops[i].get_num_from_fsel(
-                                fsel1 * fsel1b if masking_symmetric else fsel1, 
-                                zbin=(zlo, zhi), volume_density=False)
+                                fgal[kc(k)][i], zbin=(zlo, zhi), 
+                                volume_density=False)
 
                         # Try to load from cache [optional]
                         if (cache_ipop_mtx is not None):
@@ -933,7 +952,8 @@ class Simulation(object):
                         # masked is removed from the catalog. Fold pop i's *own*
                         # mask into the galaxy window here (same as num_p above),
                         # so get_ps_* never needs pop j's mask on the galaxy side.
-                        fsel_g = fsel1 * fsel1b if masking_symmetric else fsel1
+                        #fsel_g = fsel1 * fsel1b if masking_symmetric else fsel1
+                        fsel_g = fgal[kc(k)][i]
 
                         # Intensity window: pop j's unmasked sources, optionally
                         # restricted to pop j's (un)targeted sources.
@@ -1057,7 +1077,7 @@ class Simulation(object):
             return stack
         
     def get_galaxy_ps(self, scales, zbins, selection_criteria, 
-        wave_units='mic', flux_units='SI', pops=None,
+        masking_criteria=None, wave_units='mic', flux_units='SI', pops=None,
         include_inter_pop=True, **kwargs):
         """
         Compute auto spectrum of galaxies.
@@ -1117,8 +1137,9 @@ class Simulation(object):
         # Get full z-dependent number density
 
         num_pz = np.zeros((len(self.pops), len(zarr), 2))
-        fsel_allz = self.get_galaxy_subsample(
-            selection_criteria=selection_criteria, 
+        fsel_allz = self.get_catalog_window(
+            selection_criteria=selection_criteria,
+            masking_criteria=masking_criteria, 
             pops=pops)
         
         for i, pop in enumerate(self.pops):
@@ -1147,13 +1168,18 @@ class Simulation(object):
             zlo_ext = below.max() if below.size else zarr.min()
             zhi_ext = above.min() if above.size else zarr.max()
 
-            galaxy_prop = {'z': (zlo_ext, np.nextafter(zhi_ext, np.inf))}
-            if selection_criteria is not None:
-                galaxy_prop.update(selection_criteria)
-            
-            ##
-            # Need to determine fraction of halos that are selected 
-            fsel = self.get_galaxy_subsample(selection_criteria=galaxy_prop, pops=pops)
+            #galaxy_prop = {'z': (zlo_ext, np.nextafter(zhi_ext, np.inf))}
+            #if selection_criteria is not None:
+            #    galaxy_prop.update(selection_criteria)
+            #
+            ###
+            ## Need to determine fraction of halos that are selected 
+            #fsel = self.get_galaxy_subsample(selection_criteria=galaxy_prop, pops=pops)
+
+            # Restrict the catalog window to this z bin (plus one grid point
+            # of buffer on each side for integrate_with_subgrid_interp).
+            zkeep = np.logical_and(zarr >= zlo_ext, zarr <= zhi_ext)
+            fsel = fsel_allz * zkeep[None,:,None,None]
 
             if np.all(fsel == 0):
                 print(f"No galaxies found satisfying selection!")
@@ -1203,6 +1229,8 @@ class Simulation(object):
         for k in range(len(self.pops)):
             if pops is not None:
                 if k not in pops:
+                    continue
+            if not self.pops[k].is_cataloged:
                     continue
 
             ps_by_pop[k,k,:,:] += (1. / num_p[k,:,1] / sqdeg_per_std)
@@ -1442,7 +1470,8 @@ class Simulation(object):
     def get_galaxy_number_counts(self, band, magbins, pops=None,
         units='Angstroms', dlam=10, 
         zmin=None, zmax=None, zbin=0.1, 
-        selection_criteria=None, volume_density=False):
+        selection_criteria=None, masking_criteria=None,
+        volume_density=False, method='window'):
         """
         Compute the number of galaxies per square degree for each 
         source populations.
@@ -1494,15 +1523,73 @@ class Simulation(object):
                 _zmax = zmax
 
             # Farm out the real work to the `pop` object.
-            num_pop = pop.get_number_counts(magbins, 
-                x=None, band=band, units=units, window=None, dlam=dlam, 
-                zmin=_zmin, zmax=_zmax, zbin=zbin,
-                selection_criteria=selection_criteria,
-                volume_density=volume_density)
+            if method == 'window':
+                cam_filt = band if isinstance(band, str) \
+                    else (tuple(band), units)
+                num_pop = pop.get_number_counts_from_window(magbins,
+                    cam_filt, zmin=_zmin, zmax=_zmax,
+                    selection_criteria=selection_criteria,
+                    masking_criteria=masking_criteria,
+                    volume_density=volume_density)
+            else:
+                num_pop = pop.get_number_counts(magbins, 
+                    x=None, band=band, units=units, window=None, dlam=dlam, 
+                    zmin=_zmin, zmax=_zmax, zbin=zbin,
+                    selection_criteria=selection_criteria,
+                    #masking_criteria=masking_criteria,
+                    volume_density=volume_density)
             
             num_by_pop[i] = num_pop.copy()
         
         return num_by_pop
+
+    def get_catalog_window(self, selection_criteria=None, masking_criteria=None,
+        pops=None, masking_symmetric=True):
+        
+        mask = masking_criteria if masking_symmetric else None
+        win = np.ones((len(self.pops), self.halos.tab_z.size,
+            self.halos.tab_M.size, 2))
+
+        for i, pop in enumerate(self.pops):
+            if (pops is not None) and (i not in pops):
+                continue
+            # IHL etc.: not in any catalog; leave as in get_galaxy_subsample.
+            if not pop.is_cataloged:
+                continue
+
+            try:
+                win[i] = pop.get_catalog_window(selection_criteria, mask)
+            except NotImplementedError:
+                fsel = pop.get_galaxy_subsample(
+                    selection_criteria=selection_criteria)
+                if mask is not None:
+                    fmask = pop.get_galaxy_subsample(selection_criteria=mask,
+                        logic='or')
+                    fsel = fsel * (1 - fmask)
+                win[i] = fsel
+
+            # Nothing outside the modeled halo mass range.
+            for j, z in enumerate(self.halos.tab_z):
+                bad = np.logical_or(self.halos.tab_M > pop.get_Mmax(z),
+                                    self.halos.tab_M < pop.get_Mmin(z))
+                win[i,j,bad,:] = 0
+
+        # Populations that live in the same galaxies (e.g., HMXBs in
+        # star-forming centrals) share a catalog window, as in
+        # get_galaxy_subsample.
+        for i, pop in enumerate(self.pops):
+            if (pops is not None) and (i not in pops):
+                continue
+            if pop.id_num_actual == i:
+                continue
+            win[i] *= win[pop.id_num_actual]
+            win[pop.id_num_actual] *= win[i]
+
+        return win
+    
+    def get_map_window(self, selection_criteria=None, masking_criteria=None,
+        pops=None, selection_symmetric=True):
+        pass
 
     @property
     def pops(self):

@@ -799,7 +799,7 @@ class Cosmology(object):
         d = self.OmegaMatter(z) - 1.
         return 18. * np.pi**2 + 82. * d - 39. * d**2
 
-    def ProjectedVolume(self, z, angle, dz=1.):
+    def ProjectedVolumeOLD(self, z, angle, dz=1.):
         """
         Compute the co-moving volume of a spherical shell defined by `angle`
         and thickness `dz`.
@@ -824,6 +824,13 @@ class Cosmology(object):
 
         return dA**2 * dldz / cm_per_mpc**3
 
+    def ProjectedVolume(self, z, angle, dz=1.):
+        """Comoving volume [cMpc^3] of a patch `angle` deg on a side, z +/- dz/2."""
+        zlo, zhi = max(z - 0.5 * dz, 0.), z + 0.5 * dz
+        chi_lo = self.get_dist_los_comoving(0, zlo) / cm_per_mpc
+        chi_hi = self.get_dist_los_comoving(0, zhi) / cm_per_mpc
+        return (angle * np.pi / 180.)**2 * (chi_hi**3 - chi_lo**3) / 3.
+    
     def JeansMass(self, z, Tgas=None, mu=0.6):
 
         if Tgas is None:

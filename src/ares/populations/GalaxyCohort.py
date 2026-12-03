@@ -12,6 +12,7 @@ Description:
 
 import os
 import numbers
+import itertools
 import numpy as np
 from ..data import ARES
 import numdifftools as nd
@@ -64,6 +65,16 @@ tiny_phi = 1e-18
 tiny_lum = 1e-30 # in any units we use, this is tiny
 #_sed_tab_attributes = ['Nion', 'Nlw', 'rad_yield', 'L1600_per_sfr',
 #    'L_per_sfr', 'sps-toy']
+
+def _p_interval(lo, hi, sigma):
+    """
+    P(lo <= delta < hi) for delta ~ N(0, sigma^2). Zero for empty intervals.
+    sigma = 0 gives the hard (mean-luminosity) window.
+    """
+    if sigma == 0:
+        return ((lo <= 0) & (0 < hi)).astype(float)
+    p = 0.5 * (erf(hi / sigma / root2) - erf(lo / sigma / root2))
+    return np.where(hi > lo, p, 0.)
 
 gauss = lambda x, args: args[0] * np.exp(-(x - args[1])**2 / 2. / args[2]**2)
 
@@ -1877,6 +1888,67 @@ class GalaxyCohort(GalaxyAggregate):
 
         return self.get_smhm(z=z, Mh=Mh) * Mh * np.exp(0.5 * sigma**2)
     
+    def get_number_counts_from_window(self, bins, cam_filt, zmin=0, zmax=10,
+        selection_criteria=None, masking_criteria=None, volume_density=False):
+        """
+        Differential number counts in apparent-magnitude bins in the band
+        `cam_filt` (e.g., 'sdss_z' or ((lo, hi), 'Angstrom'), observed frame).
+
+        Each bin is treated as one more interval in the shared lognormal
+        scatter variable, so the counting band, selection, and masking are
+        combined exactly, in any combination of bands.
+
+        .. note :: Counts are *bin-averaged*, i.e., N(bin) / dmag, rather
+            than dN/dm evaluated at bin centers.
+
+        Returns
+        -------
+        Counts per mag per deg^2 (volume_density=False), or the z-integrated
+        number density per mag [cMpc^-3 x dz] (volume_density=True).
+        """
+        sel = {} if selection_criteria is None else dict(selection_criteria)
+        msk = {} if masking_criteria is None else masking_criteria
+        self._check_window_criteria(sel, msk)
+
+        if not self.is_cataloged:
+            return np.zeros(len(bins))
+
+        edges = bin_c2e(bins)
+        dmag = edges[1] - edges[0]
+
+        zlo = max(zmin, self.zdead, self.pf['final_redshift'])
+        zhi = min(zmax, self.zform)
+        if 'z' in sel:
+            zlo = max(zlo, sel['z'][0])
+            zhi = min(zhi, sel['z'][1])
+
+        # Keep one grid point past each end for integrate_with_subgrid_interp
+        tab_z, tab_M = self.halos.tab_z, self.halos.tab_M
+        izlo = max(np.searchsorted(tab_z, zlo) - 1, 0)
+        izhi = min(np.searchsorted(tab_z, zhi) + 1, tab_z.size)
+
+        counts = np.zeros(len(bins))
+        fsel = np.zeros((tab_z.size, tab_M.size, 2))
+        for b in range(len(bins)):
+            fsel[...] = 0
+            for iz in range(izlo, izhi):
+                z = tab_z[iz]
+                if z <= 0:
+                    continue   # apparent magnitudes undefined at z = 0
+                lum_hi = self.magsys.get_lum_from_mag_app(z, edges[b])
+                lum_lo = self.magsys.get_lum_from_mag_app(z, edges[b+1])
+                extra = self._get_lum_bounds(self._get_cut_lum(z, cam_filt),
+                    lum_lo, lum_hi)
+                fsel[iz] = self._get_window_z(z, sel, msk, extra=extra)
+                bad = np.logical_or(tab_M > self.get_Mmax(z),
+                                    tab_M < self.get_Mmin(z))
+                fsel[iz,bad,:] = 0
+
+            counts[b] = self.get_num_from_fsel(fsel, zbin=(zlo, zhi),
+                volume_density=volume_density)
+
+        return counts / dmag
+    
     def get_number_counts(self, bins, zmin=0, zmax=10, x=1600., band=None,
         units='Angstroms', window=1, absolute=False, cam=None, filters=None,
         dlam=20, zbin=0.1, volume_density=False, selection_criteria=None):
@@ -1914,7 +1986,10 @@ class GalaxyCohort(GalaxyAggregate):
             "Magnitude bins must be uniformly spaced!"
         dmag = dmag[0]
 
+        # Make sure final bin edge lands on zmax
         zedges = np.arange(zmin, zmax+zbin, zbin)
+        assert np.allclose(zedges[-1], zmax, rtol=1e-8), \
+            "`zbin` must be set such that final bin edge == `zmax`!"
 
         zcen = bin_e2c(zedges)
         counts = np.zeros_like(bins)
@@ -4096,6 +4171,162 @@ class GalaxyCohort(GalaxyAggregate):
                 x = x / (1. + z)
 
         return x, band, units, cam, filt, mag_lo, mag_hi
+    
+    def _get_cut_lum(self, z, cam_filt):
+        """
+        Median luminosity [erg/s/Hz] of every halo in the band of a cut.
+        Cached per (z, band): many cuts and magnitude bins share a band.
+        """
+        if not hasattr(self, '_cut_lum_cache'):
+            self._cut_lum_cache = {}
+        kband = cam_filt if isinstance(cam_filt, str) else \
+            (tuple(np.atleast_1d(cam_filt[0]).tolist()), cam_filt[1])
+        key = (float(z), kband)
+        if key not in self._cut_lum_cache:
+            x, band, units, cam, filt, _, _ = \
+                self.get_band_rest_from_camfilt(z, cam_filt, np.inf)
+            self._cut_lum_cache[key] = self.get_lum(z, x=x, units=units,
+                band=band, cam=cam, filt=filt, units_out='erg/s/Hz',
+                total_sat=False)
+        return self._cut_lum_cache[key]
+
+    def _get_lum_bounds(self, Lh, lum_lo, lum_hi):
+        """
+        Interval(s) [lo, hi) in delta = ln L - ln Lh for luminosity limits
+        [lum_lo, lum_hi). Limits may be scalars, or 1-D arrays giving one
+        interval per element (e.g., magnitude bins): shape (nM,) or (nb, nM).
+        lum_lo = 0 / lum_hi = inf are open ends.
+        """
+        lum_lo = np.asarray(lum_lo, dtype=float)
+        lum_hi = np.asarray(lum_hi, dtype=float)
+        shape = lum_lo.shape + Lh.shape
+        lit = Lh > tiny_lum
+        mu = np.log(np.where(lit, Lh, 1.))
+        with np.errstate(divide='ignore'):
+            lo = np.broadcast_to(np.log(lum_lo)[...,None] - mu, shape).copy()
+            hi = np.broadcast_to(np.log(lum_hi)[...,None] - mu, shape).copy()
+        # Dark halos (L ~ 0): always below any bright limit, and fail any
+        # finite faint limit.
+        dark = np.broadcast_to(~lit, shape)
+        hi[dark] = np.inf
+        lo[dark & np.broadcast_to((lum_lo > 0)[...,None], shape)] = np.inf
+        return lo, hi
+
+    def _get_cut_bounds(self, z, selection):
+        """Single magnitude cut -> interval in delta, shape (nM,)."""
+        cam_filt, cut = selection
+        mag_lo, mag_hi = (-np.inf, cut) if type(cut) in numeric_types else cut
+        lum_hi = self.magsys.get_lum_from_mag_app(z, mag_lo) \
+            if np.isfinite(mag_lo) else np.inf
+        lum_lo = self.magsys.get_lum_from_mag_app(z, mag_hi) \
+            if np.isfinite(mag_hi) else 0.
+        return self._get_lum_bounds(self._get_cut_lum(z, cam_filt),
+            lum_lo, lum_hi)
+
+    def _check_window_criteria(self, sel, msk):
+        for crit in (sel, msk):
+            other = set(crit) - {'mag', 'z'}
+            if other:
+                raise NotImplementedError(
+                    f"Catalog windows only support 'mag'/'z' cuts, got {other}")
+        assert 'z' not in msk, "Redshift cuts in masks not supported."
+
+    def _get_window_z(self, z, sel, msk, extra=None):
+        """
+        Catalog probability at one redshift: layer 0 with scatter, layer 1
+        hard. `extra` = (lo, hi) of shape (nb, nM) intersects one more
+        interval with the selection for each of nb cases (e.g., magnitude
+        bins), giving shape (nb, nM, 2); otherwise (nM, 2).
+        """
+        nM = self.halos.tab_M.size
+        s_lo = np.full(nM, -np.inf)
+        s_hi = np.full(nM, np.inf)
+        for cut in sel.get('mag', []):
+            lo, hi = self._get_cut_bounds(z, cut)
+            s_lo = np.maximum(s_lo, lo)
+            s_hi = np.minimum(s_hi, hi)
+        if extra is not None:
+            s_lo = np.maximum(s_lo, extra[0])
+            s_hi = np.minimum(s_hi, extra[1])
+
+        m_bounds = [self._get_cut_bounds(z, cut) for cut in msk.get('mag', [])]
+
+        out = np.zeros(s_lo.shape + (2,))
+        for layer, sig in ((0, self.pf['pop_scatter_sfh']), (1, 0)):
+            p = np.zeros(s_lo.shape)
+            for r in range(len(m_bounds) + 1):
+                for A in itertools.combinations(m_bounds, r):
+                    lo, hi = s_lo, s_hi
+                    for (a_lo, a_hi) in A:
+                        lo = np.maximum(lo, a_lo)
+                        hi = np.minimum(hi, a_hi)
+                    p += (-1)**r * _p_interval(lo, hi, sig)
+            out[...,layer] = np.clip(p, 0, 1)
+        return out
+    
+    def get_catalog_window(self, selection_criteria, masking_criteria=None):
+        """
+        Fraction of galaxies in each (z, Mh) bin that satisfy all selection
+        cuts (AND) and are not removed by any mask cut (OR), treating every
+        magnitude cut as a constraint on the *same* lognormal draw.
+
+        Unlike combining per-cut probabilities with min/max/products, this is
+        exact with scatter. Only 'mag' cuts (and a 'z' range in the
+        selection) are supported.
+
+        Returns
+        -------
+        Array of shape (nz, nM, 2): layer 0 is the probability, layer 1 the
+        hard window (no scatter), as in get_galaxy_subsample.
+        """
+        sel = {} if selection_criteria is None else selection_criteria
+        msk = {} if masking_criteria is None else masking_criteria
+        for crit in (sel, msk):
+            other = set(crit) - {'mag', 'z'}
+            if other:
+                raise NotImplementedError(
+                    f"get_catalog_window only supports 'mag'/'z' cuts, got {other}")
+        assert 'z' not in msk, "Redshift cuts in masks not supported."
+
+        sigma = self.pf['pop_scatter_sfh']
+        nM = self.halos.tab_M.size
+        out = np.zeros((self.halos.tab_z.size, nM, 2))
+
+        zlo = max(self.zdead, self.pf['final_redshift'])
+        zhi = self.zform * 1.
+        if 'z' in sel:
+            zlo = max(zlo, sel['z'][0])
+            zhi = min(zhi, sel['z'][1])
+
+        for iz, z in enumerate(self.halos.tab_z):
+            if (z < zlo) or (z >= zhi):
+                continue
+
+            # Selection: intersection of intervals (still one interval).
+            s_lo = np.full(nM, -np.inf)
+            s_hi = np.full(nM, np.inf)
+            for cut in sel.get('mag', []):
+                lo, hi = self._get_cut_bounds(z, cut)
+                s_lo = np.maximum(s_lo, lo)
+                s_hi = np.minimum(s_hi, hi)
+
+            m_bounds = [self._get_cut_bounds(z, cut)
+                        for cut in msk.get('mag', [])]
+
+            # P(S and not (K1 or ... or Kn)), by inclusion-exclusion.
+            # Every term is a single interval, so this is exact.
+            for layer, sig in ((0, sigma), (1, 0)):
+                p = np.zeros(nM)
+                for r in range(len(m_bounds) + 1):
+                    for A in itertools.combinations(m_bounds, r):
+                        lo, hi = s_lo, s_hi
+                        for (a_lo, a_hi) in A:
+                            lo = np.maximum(lo, a_lo)
+                            hi = np.minimum(hi, a_hi)
+                        p += (-1)**r * _p_interval(lo, hi, sig)
+                out[iz,:,layer] = np.clip(p, 0, 1)
+
+        return out
     
     def _get_fsel_single_cut(self, z, selection):
         """
