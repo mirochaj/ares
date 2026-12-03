@@ -86,27 +86,34 @@ Note: **ares** has been tested only with Python 2.7.x and Python 3.7.x.
 
 ## Getting started
 
-To clone a copy and install:
+For the Python 3.12 modernization branch, install the software and then the
+standard data profile (the original minimal/test profile):
 
-```
-git clone https://github.org/mirochaj/ares.git
-cd ares
-python setup.py install
-```
-
-**ares** will look in ``ares/input`` for lookup tables of various kinds. To download said lookup tables, run:
-
-```
-python remote.py
+```bash
+python -m pip install git+https://github.com/daba9359/ares.git@David_Update
+ares-download-data
 ```
 
-This might take a few minutes. If something goes wrong with the download, you can run
+Data are stored in `~/.ares/data/input` for a normal pip installation, unless
+`ARES` is set. Source checkouts with an existing `input/` directory retain their
+original root. Set `ARES` to the parent of `input/`, not `input/` itself.
 
-```
-python remote.py fresh
+```bash
+ares-download-data --list
+ares-download-data --status
+ares-download-data --verify
+ares-download-data --only planck hmf
+ares-download-data --all
+export ARES=/path/to/ares_data
+ares-download-data
 ```
 
-to get fresh copies of everything.
+`--path` selects a download destination for that invocation only; set `ARES`
+for subsequent simulations. Existing differing scientific files are never
+replaced. Receipts record downloaded file hashes; pre-existing data without
+receipts are reported as unverified. The original `remote.py` remains available
+for source-checkout workflows. Remote URLs are inherited from that script;
+availability and scientific completeness of the profile require validation.
 
 ## Quick Example
 
