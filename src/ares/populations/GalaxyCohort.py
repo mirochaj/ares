@@ -1928,7 +1928,7 @@ class GalaxyCohort(GalaxyAggregate):
         izhi = min(np.searchsorted(tab_z, zhi) + 1, tab_z.size)
 
         counts = np.zeros(len(bins))
-        fsel = np.zeros((tab_z.size, tab_M.size, 2))
+        fsel = np.zeros((tab_z.size, tab_M.size, 4))
         for b in range(len(bins)):
             fsel[...] = 0
             for iz in range(izlo, izhi):
@@ -2751,7 +2751,7 @@ class GalaxyCohort(GalaxyAggregate):
         dndlnm_all = self.halos.tab_dndlnm_sub \
             * focc[None,:] * fsurv[None,:] 
         
-        Lsat = self.get_lum_eff(z, Lsat, fsel[:,1])
+        Lsat = self.get_lum_eff(z, Lsat, fsel)
 
         # Integrate over subhalo mass dimension
         Lh = np.trapezoid(Lsat[None,ok_s==1] * dndlnm_all[:,ok_s==1],
@@ -4231,6 +4231,11 @@ class GalaxyCohort(GalaxyAggregate):
                     f"Catalog windows only support 'mag'/'z' cuts, got {other}")
         assert 'z' not in msk, "Redshift cuts in masks not supported."
 
+    def _get_window_layers(self):
+        """(sigma, shift) per layer: P, hard, L-weighted, L^2-weighted."""
+        s = self.pf['pop_scatter_sfh']
+        return ((s, 0.), (0., 0.), (s, s**2), (s, 2. * s**2))
+    
     def _get_window_z(self, z, sel, msk, extra=None):
         """
         Catalog probability at one redshift: layer 0 with scatter, layer 1
@@ -4250,48 +4255,29 @@ class GalaxyCohort(GalaxyAggregate):
             s_hi = np.minimum(s_hi, extra[1])
 
         m_bounds = [self._get_cut_bounds(z, cut) for cut in msk.get('mag', [])]
+        layers = self._get_window_layers()
 
-        out = np.zeros(s_lo.shape + (2,))
-        for layer, sig in ((0, self.pf['pop_scatter_sfh']), (1, 0)):
-            p = np.zeros(s_lo.shape)
-            for r in range(len(m_bounds) + 1):
-                for A in itertools.combinations(m_bounds, r):
-                    lo, hi = s_lo, s_hi
-                    for (a_lo, a_hi) in A:
-                        lo = np.maximum(lo, a_lo)
-                        hi = np.minimum(hi, a_hi)
-                    p += (-1)**r * _p_interval(lo, hi, sig)
-            out[...,layer] = np.clip(p, 0, 1)
-        return out
+        out = np.zeros(s_lo.shape + (len(layers),))
+        for r in range(len(m_bounds) + 1):
+            for A in itertools.combinations(m_bounds, r):
+                lo, hi = s_lo, s_hi
+                for (a_lo, a_hi) in A:
+                    lo = np.maximum(lo, a_lo)
+                    hi = np.minimum(hi, a_hi)
+                for l, (sig, sh) in enumerate(layers):
+                    out[..., l] += (-1)**r * _p_interval(lo - sh, hi - sh, sig)
+        return np.clip(out, 0, 1)
     
-    def get_catalog_window(self, selection_criteria, masking_criteria=None):
+    def get_window(self, selection_criteria=None, masking_criteria=None):
         """
-        Fraction of galaxies in each (z, Mh) bin that satisfy all selection
-        cuts (AND) and are not removed by any mask cut (OR), treating every
-        magnitude cut as a constraint on the *same* lognormal draw.
-
-        Unlike combining per-cut probabilities with min/max/products, this is
-        exact with scatter. Only 'mag' cuts (and a 'z' range in the
-        selection) are supported.
-
-        Returns
-        -------
-        Array of shape (nz, nM, 2): layer 0 is the probability, layer 1 the
-        hard window (no scatter), as in get_galaxy_subsample.
+        W = S AND NOT (K1 OR ...), exact with scatter (see _get_window_z).
+        Shape (nz, nM, 4). Only 'mag' cuts (+ a 'z' range in S).
         """
         sel = {} if selection_criteria is None else selection_criteria
         msk = {} if masking_criteria is None else masking_criteria
-        for crit in (sel, msk):
-            other = set(crit) - {'mag', 'z'}
-            if other:
-                raise NotImplementedError(
-                    f"get_catalog_window only supports 'mag'/'z' cuts, got {other}")
-        assert 'z' not in msk, "Redshift cuts in masks not supported."
+        self._check_window_criteria(sel, msk)
 
-        sigma = self.pf['pop_scatter_sfh']
-        nM = self.halos.tab_M.size
-        out = np.zeros((self.halos.tab_z.size, nM, 2))
-
+        out = np.zeros((self.halos.tab_z.size, self.halos.tab_M.size, 4))
         zlo = max(self.zdead, self.pf['final_redshift'])
         zhi = self.zform * 1.
         if 'z' in sel:
@@ -4299,34 +4285,75 @@ class GalaxyCohort(GalaxyAggregate):
             zhi = min(zhi, sel['z'][1])
 
         for iz, z in enumerate(self.halos.tab_z):
-            if (z < zlo) or (z >= zhi):
-                continue
-
-            # Selection: intersection of intervals (still one interval).
-            s_lo = np.full(nM, -np.inf)
-            s_hi = np.full(nM, np.inf)
-            for cut in sel.get('mag', []):
-                lo, hi = self._get_cut_bounds(z, cut)
-                s_lo = np.maximum(s_lo, lo)
-                s_hi = np.minimum(s_hi, hi)
-
-            m_bounds = [self._get_cut_bounds(z, cut)
-                        for cut in msk.get('mag', [])]
-
-            # P(S and not (K1 or ... or Kn)), by inclusion-exclusion.
-            # Every term is a single interval, so this is exact.
-            for layer, sig in ((0, sigma), (1, 0)):
-                p = np.zeros(nM)
-                for r in range(len(m_bounds) + 1):
-                    for A in itertools.combinations(m_bounds, r):
-                        lo, hi = s_lo, s_hi
-                        for (a_lo, a_hi) in A:
-                            lo = np.maximum(lo, a_lo)
-                            hi = np.minimum(hi, a_hi)
-                        p += (-1)**r * _p_interval(lo, hi, sig)
-                out[iz,:,layer] = np.clip(p, 0, 1)
-
+            if zlo <= z < zhi:
+                out[iz] = self._get_window_z(z, sel, msk)
         return out
+    
+    get_catalog_window = get_window
+    #def get_catalog_window(self, selection_criteria, masking_criteria=None):
+    #    """
+    #    Fraction of galaxies in each (z, Mh) bin that satisfy all selection
+    #    cuts (AND) and are not removed by any mask cut (OR), treating every
+    #    magnitude cut as a constraint on the *same* lognormal draw.
+#
+    #    Unlike combining per-cut probabilities with min/max/products, this is
+    #    exact with scatter. Only 'mag' cuts (and a 'z' range in the
+    #    selection) are supported.
+#
+    #    Returnsf
+    #    -------
+    #    Array of shape (nz, nM, 2): layer 0 is the probability, layer 1 the
+    #    hard window (no scatter), as in get_galaxy_subsample.
+    #    """
+    #    return self.get_window(selection_criteria, masking_criteria)
+        #sel = {} if selection_criteria is None else selection_criteria
+        #msk = {} if masking_criteria is None else masking_criteria
+        #for crit in (sel, msk):
+        #    other = set(crit) - {'mag', 'z'}
+        #    if other:
+        #        raise NotImplementedError(
+        #            f"get_catalog_window only supports 'mag'/'z' cuts, got {other}")
+        #assert 'z' not in msk, "Redshift cuts in masks not supported."
+#
+        #sigma = self.pf['pop_scatter_sfh']
+        #nM = self.halos.tab_M.size
+        #out = np.zeros((self.halos.tab_z.size, nM, 2))
+#
+        #zlo = max(self.zdead, self.pf['final_redshift'])
+        #zhi = self.zform * 1.
+        #if 'z' in sel:
+        #    zlo = max(zlo, sel['z'][0])
+        #    zhi = min(zhi, sel['z'][1])
+#
+        #for iz, z in enumerate(self.halos.tab_z):
+        #    if (z < zlo) or (z >= zhi):
+        #        continue
+#
+        #    # Selection: intersection of intervals (still one interval).
+        #    s_lo = np.full(nM, -np.inf)
+        #    s_hi = np.full(nM, np.inf)
+        #    for cut in sel.get('mag', []):
+        #        lo, hi = self._get_cut_bounds(z, cut)
+        #        s_lo = np.maximum(s_lo, lo)
+        #        s_hi = np.minimum(s_hi, hi)
+#
+        #    m_bounds = [self._get_cut_bounds(z, cut)
+        #                for cut in msk.get('mag', [])]
+#
+        #    # P(S and not (K1 or ... or Kn)), by inclusion-exclusion.
+        #    # Every term is a single interval, so this is exact.
+        #    for layer, sig in ((0, sigma), (1, 0)):
+        #        p = np.zeros(nM)
+        #        for r in range(len(m_bounds) + 1):
+        #            for A in itertools.combinations(m_bounds, r):
+        #                lo, hi = s_lo, s_hi
+        #                for (a_lo, a_hi) in A:
+        #                    lo = np.maximum(lo, a_lo)
+        #                    hi = np.minimum(hi, a_hi)
+        #                p += (-1)**r * _p_interval(lo, hi, sig)
+        #        out[iz,:,layer] = np.clip(p, 0, 1)
+#
+        #return out
     
     def _get_fsel_single_cut(self, z, selection):
         """
@@ -4770,10 +4797,11 @@ class GalaxyCohort(GalaxyAggregate):
         if fsel is None:
             fsel = np.ones((self.halos.tab_z.size, self.halos.tab_M.size, 2))
         elif type(fsel) in numeric_types:
-            fsel = fsel * np.ones((self.halos.tab_z.size, self.halos.tab_M.size, 2))
+            fsel = fsel * np.ones((self.halos.tab_z.size, self.halos.tab_M.size, 4))
         else:
-            assert fsel.shape == (self.halos.tab_z.size, self.halos.tab_M.size, 2)
-
+            assert fsel.shape[:2] == (self.halos.tab_z.size, self.halos.tab_M.size) \
+                and fsel.shape[-1] >= 2, f"Shape of `fsel` is wrong: {fsel.shape}"
+            
         num = np.zeros_like(self.halos.tab_z)
         for i, _z_ in enumerate(self.halos.tab_z):
             if np.all(fsel[i,:,0] == 0):
@@ -7757,6 +7785,30 @@ class GalaxyCohort(GalaxyAggregate):
     
     def get_lum_eff(self, z, lum, fsel=None, moment=1):
         """
+        <L^n 1_W> at fixed halo mass, for lognormal scatter about the median
+        `lum`. `fsel` is None (no window), a 4-layer window row (nM, 4) from
+        get_window / Simulation.get_*_window (exact for any window), or a
+        legacy hard window (nM,) or (nM, 2) (single interval only).
+        """
+        n = moment
+        sigma = self.pf['pop_scatter_sfh']
+        ok = np.logical_and(self.halos.tab_M >= self.get_Mmin(z),
+                            lum > tiny_lum)
+        full = np.where(ok, lum**n, 0.) * np.exp(0.5 * n**2 * sigma**2)
+
+        if fsel is None:
+            return full
+
+        fsel = np.asarray(fsel)
+        if fsel.ndim == 2 and fsel.shape[-1] == 4:
+            return full * fsel[:, {0: 0, 1: 2, 2: 3}[n]]
+
+        # Legacy path (2-layer arrays from get_galaxy_subsample/get_masks).
+        hard = fsel[:, 1] if fsel.ndim == 2 else fsel
+        return self._get_lum_eff_legacy(z, lum, hard, moment)
+    
+    def _get_lum_eff_legacy(self, z, lum, fsel=None, moment=1):
+        """
         Compute the *effective* luminosity of halos as a function of
         halo mass. Here, effective means: averaged over the PDF of
         luminosity fluctuations (at fixed Mh, z) and weighting by 
@@ -7997,14 +8049,19 @@ class GalaxyCohort(GalaxyAggregate):
 
             if term == 0:
                 f = dndlnm * self.get_lum_eff(z, np.sqrt(lum1 * lum2), 
-                        _fsel[:,1], moment=2)
+                        _fsel, moment=2)
             elif term == 1:
                 uofk = self.get_prof(z, k)
-                f = dndlnm * lum1 * lum2 * uofk**2
+                lum12 = lum1 * lum2 if total_sat else \
+                    self.get_lum_eff(z, np.sqrt(lum1 * lum2), _fsel, moment=2)
+                f = dndlnm * lum12 * uofk**2
             elif term == 2:
                 # Note that for 2-h term, get_ps_kernel will get called
                 # separately twice, one for each wave
-                f = dndlnm * lum1
+                # Also note that for satellites the get_lum_eff has 
+                # effectively already been called, hence the if/else here.
+                f = dndlnm * (lum1 if total_sat else
+                              self.get_lum_eff(z, lum1, _fsel, moment=1))
             else:
                 raise ValueError('Must pass `term` = 0, 1, or 2!')
         
@@ -8013,7 +8070,7 @@ class GalaxyCohort(GalaxyAggregate):
         return f
 
     def get_ps_sh(self, z, k, wave1, wave2, isnum1=0, isnum2=0, 
-        fsel1=1, fsel2=1, pop2=None):
+        fsel1=1, fsel2=1, fsel12=None, pop2=None):
         """
         Compute the shot power in 3-D.
         """
@@ -8046,7 +8103,7 @@ class GalaxyCohort(GalaxyAggregate):
             # Note: can still have two relevant masks.
             # Should we take the minimum?
             f = self.get_ps_kernel(z, k, term=0, wave=wave1, wave2=wave2,
-                isnum=isnum1, fsel=np.minimum(fsel1, fsel2))
+                isnum=isnum1, fsel=fsel12 if fsel12 is not None else np.minimum(fsel1, fsel2))
         ##
         # Cross-shot is a special case. Don't call get_ps_kernel
         # just do everything here.
@@ -8064,8 +8121,11 @@ class GalaxyCohort(GalaxyAggregate):
             _fsel2 = pop2._get_fsel(fsel2, z=z)
             band2 = wave2 if type(wave2) not in numeric_types else None
 
-            # joint selection
-            _fsel_j = _fsel1 * _fsel2
+            # joint selection        
+            if fsel12 is None:
+                _fsel_j = _fsel1 * _fsel2
+            else:
+                _fsel_j = self._get_fsel(fsel12, z=z)
 
             # Don't think we need is_diffuse here anymore
             if self.is_central_pop:
@@ -8078,7 +8138,7 @@ class GalaxyCohort(GalaxyAggregate):
                 # We could also have passed fsel into the `get_lum` call
                 # if we wanted to. Both would yield an effective luminosity
                 # properly weighted over the PDF of L(M) and abundance.
-                lum = pop2.get_lum_eff(z, lum_m, _fsel_j[:,1])
+                lum = pop2.get_lum_eff(z, lum_m, _fsel_j)
 
                 f = dndlnm * lum
             else:
@@ -8117,7 +8177,7 @@ class GalaxyCohort(GalaxyAggregate):
         return np.trapezoid(f, x=self.halos.tab_lnM)
     
     def get_ps_1h(self, z, k, wave1, wave2, isnum1=0, 
-        fsel1=1, isnum2=None, fsel2=None, pop2=None):
+        fsel1=1, isnum2=None, fsel2=None, pop2=None, fsel12=None):
         """
         Compute the 1-halo power spectrum in 3-D.
         """
@@ -8171,7 +8231,8 @@ class GalaxyCohort(GalaxyAggregate):
             if same_object:
                 assert self.id_num == pop2.id_num_actual
             
-            _fsel_j = _fsel1 * _fsel2
+            _fsel_j = _fsel1 * _fsel2 if fsel12 is None \
+                else self._get_fsel(fsel12, z=z)
             _w1 = _fsel_j if same_object else _fsel1
             _w2 = _fsel_j if same_object else _fsel2
 
@@ -8218,7 +8279,7 @@ class GalaxyCohort(GalaxyAggregate):
                     band1 = wave1 if type(wave1) not in numeric_types else None
                     lum1_m = self.get_lum(z, x=wave1, band=band1, units='Angstrom', 
                         units_out='erg/s/Hz')
-                    lum1 = self.get_lum_eff(z, lum1_m, _w1[:,1])
+                    lum1 = self.get_lum_eff(z, lum1_m, _w1)
             else:
                 focc = self.tab_focc[iz]
                 fsurv = self.tab_fsurv[iz]
@@ -8240,7 +8301,7 @@ class GalaxyCohort(GalaxyAggregate):
                     lum1_m = self.get_lum(z, x=wave1, band=band1, units='Angstrom', 
                         units_out='erg/s/Hz', total_sat=False)
                     
-                    lum1_eff = self.get_lum_eff(z, lum1_m, _fsel1[:,1])
+                    lum1_eff = self.get_lum_eff(z, lum1_m, _fsel1)
 
                     lum1 = np.trapezoid(dndlnm_2d[:,:] * lum1_eff[None,:], 
                         dx=self.halos.dlnm, axis=1)
@@ -8266,7 +8327,7 @@ class GalaxyCohort(GalaxyAggregate):
                     
                     # We only get 1-h contributions from halos whose corresponding
                     # `fsel1` values are > 0.
-                    lum2 = pop2.get_lum_eff(z, lum2_m, _w2[:,1])
+                    lum2 = pop2.get_lum_eff(z, lum2_m, _w2)
             else:
                 focc = pop2.tab_focc[iz]
                 fsurv = pop2.tab_fsurv[iz]
@@ -8291,7 +8352,7 @@ class GalaxyCohort(GalaxyAggregate):
                     
                     # See not in central/diffuse block above about 
                     # _fsel1 NOT hitting the intensity field.
-                    lum2_eff = pop2.get_lum_eff(z, lum2_m, _fsel2[:,1])
+                    lum2_eff = pop2.get_lum_eff(z, lum2_m, _fsel2)
 
                     lum2 = np.trapezoid(dndlnm_2d[:,:] * lum2_eff[None,:], 
                         dx=self.halos.dlnm, axis=1)
@@ -8356,7 +8417,7 @@ class GalaxyCohort(GalaxyAggregate):
 
     def get_ps_3d(self, scale, wave_obs1, wave_obs2=None, fsel1=1, fsel2=1,
         include_shot=True, include_1h=True, include_2h=True, use_pb=True,
-        raw=False, nebular_only=False, pop2=None, separate_terms=False):
+        raw=False, nebular_only=False, pop2=None, fsel12=None, separate_terms=False):
         """
         Compute the angular power spectrum of this galaxy population.
 
@@ -8433,7 +8494,7 @@ class GalaxyCohort(GalaxyAggregate):
                     wave_obs1, wave_obs2, fsel1=fsel1, fsel2=fsel2,
                     include_shot=include_shot,
                     include_1h=include_1h, include_2h=include_2h,
-                    raw=raw,
+                    raw=raw, fsel12=fsel12,
                     nebular_only=nebular_only, 
                     pop2=pop2, separate_terms=separate_terms)
                 
@@ -8463,7 +8524,7 @@ class GalaxyCohort(GalaxyAggregate):
 
     def _get_ps_3d(self, z, scale, wave_obs1, wave_obs2, 
         include_shot=True, include_1h=True, include_2h=True, raw=False,
-        isnum1=0, isnum2=0, fsel1=1, fsel2=1,
+        isnum1=0, isnum2=0, fsel1=1, fsel2=1, fsel12=None,
         nebular_only=False, pop2=None, selection_criteria=None, 
         separate_terms=False):
         """
@@ -8531,6 +8592,7 @@ class GalaxyCohort(GalaxyAggregate):
                 #raw=self.pf['pop_1h_nebular_only'], 
                 isnum1=isnum1, isnum2=isnum2, 
                 fsel1=fsel1, fsel2=fsel2,
+                fsel12=fsel12,
                 pop2=pop2)
             
             ps3d += ps_shot
@@ -8542,7 +8604,7 @@ class GalaxyCohort(GalaxyAggregate):
                 #raw=not self.pf['pop_1h_nebular_only'],
                 #nebular_only=self.pf['pop_1h_nebular_only'],
                 isnum1=isnum1, isnum2=isnum2, 
-                fsel1=fsel1, fsel2=fsel2,
+                fsel1=fsel1, fsel2=fsel2, fsel12=fsel12,
                 pop2=pop2)
             
             ps3d += ps_1h
@@ -8557,7 +8619,7 @@ class GalaxyCohort(GalaxyAggregate):
     
     def get_xs_3d(self, scale, wave_obs, zg, scale_units='ell',
         isnum1=0, isnum2=1, 
-        pop2=None, fsel1=None, fsel2=None, 
+        pop2=None, fsel1=None, fsel2=None, fsel12=None,
         use_pb=True, separate_terms=False, **kwargs):
         """
         Compute the cross-spectrum between EBL and target galaxy population.
@@ -8617,6 +8679,7 @@ class GalaxyCohort(GalaxyAggregate):
                     isnum1=isnum1, isnum2=isnum2,
                     fsel1=fsel1, fsel2=fsel2, pop2=pop2,
                     separate_terms=separate_terms,
+                    fsel12=fsel12,
                     **kwargs)#, #raw=raw,
                     #nebular_only=nebular_only, #prof=prof)
 
