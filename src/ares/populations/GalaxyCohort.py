@@ -1366,10 +1366,17 @@ class GalaxyCohort(GalaxyAggregate):
                 ok2 = np.logical_and(self.halos.tab_M >= self.get_Mmin(z2),
                     self.halos.tab_M < self.get_Mmax(z2))
 
-                integ1 = L1 * self.halos.tab_dndlnm[iz,:] \
-                    * self.tab_focc[iz,:]
-                integ2 = L2 * self.halos.tab_dndlnm[iz+1,:] \
-                    * self.tab_focc[iz+1,:]
+                #integ1 = L1 * self.halos.tab_dndlnm[iz,:] \
+                #    * self.tab_focc[iz,:]
+                #integ2 = L2 * self.halos.tab_dndlnm[iz+1,:] \
+                #    * self.tab_focc[iz+1,:]
+
+                # Satellites: focc/fsurv already applied per subhalo in
+                # get_lum_sat_tot (total_sat=True); don't apply again on Mcen.
+                fo1 = 1. if self.is_satellite_pop else self.tab_focc[iz,:]
+                fo2 = 1. if self.is_satellite_pop else self.tab_focc[iz+1,:]
+                integ1 = L1 * self.halos.tab_dndlnm[iz,:] * fo1
+                integ2 = L2 * self.halos.tab_dndlnm[iz+1,:] * fo2
 
                 rhoL1 = np.trapezoid(integ1[ok1==1], dx=self.halos.dlnm)
                 rhoL2 = np.trapezoid(integ2[ok2==1], dx=self.halos.dlnm)
@@ -3395,7 +3402,7 @@ class GalaxyCohort(GalaxyAggregate):
 
             # get_mags already does this for us
             _x_, mags = self.get_mags(z, absolute=0, x=None, band=None,
-                cam=cam, filters=(filt))
+                cam=cam, filters=[filt])
             
             assert mags.shape[1] == 1, \
                 "Must provide one filter at a time for now! (see `filt`)"
@@ -3456,6 +3463,11 @@ class GalaxyCohort(GalaxyAggregate):
         ##
         # Now we're getting into different options for modeling luminosity.
 
+        # Satellites: dust depends on each satellite's own (subhalo) mass, so
+        # apply it per satellite and only then sum over subhalos.
+        tot_sats = total_sat and self.is_satellite_pop and (Mh is None)
+
+
         ##
         # Have options for stars or BHs
         if self.pf['pop_lum_func'] is not None:
@@ -3472,7 +3484,8 @@ class GalaxyCohort(GalaxyAggregate):
             L = self._get_lum_stellar_pop(z, x=x, use_tabs=use_tabs,
                 band=band, window=window,
                 units=units, units_out=units_out, load=load, raw=raw,
-                nebular_only=nebular_only, Mh=Mh, total_sat=total_sat,
+                nebular_only=nebular_only, Mh=Mh, 
+                total_sat=False if tot_sats else total_sat,
                 separate_lines=separate_lines, selection_criteria=selection_criteria)
             if separate_lines:
                 Lh, Lh_l = L
@@ -3533,6 +3546,15 @@ class GalaxyCohort(GalaxyAggregate):
             Lh *= _T_
             if separate_lines:
                 Lh_l *= _T_
+        
+        # Now that dust has been applied, we can go ahead and 
+        # sum up the light from satellites.
+        if tot_sats:
+            Lh = self.get_lum_sat_tot(z, Lh, use_tabs=use_tabs,
+                selection_criteria=selection_criteria)
+            if separate_lines:
+                Lh_l = self.get_lum_sat_tot(z, Lh_l, use_tabs=use_tabs,
+                    selection_criteria=selection_criteria)
 
         if not hasattr(self, '_cache_L_'):
             self._cache_L_ = {}
@@ -4225,7 +4247,7 @@ class GalaxyCohort(GalaxyAggregate):
 
     def _check_window_criteria(self, sel, msk):
         for crit in (sel, msk):
-            other = set(crit) - {'mag', 'z'}
+            other = set(crit) - {'mag', 'z', 'named'}
             if other:
                 raise NotImplementedError(
                     f"Catalog windows only support 'mag'/'z' cuts, got {other}")
@@ -4246,33 +4268,51 @@ class GalaxyCohort(GalaxyAggregate):
         nM = self.halos.tab_M.size
         s_lo = np.full(nM, -np.inf)
         s_hi = np.full(nM, np.inf)
+        s_gate = np.ones(nM)
         for cut in sel.get('mag', []):
             lo, hi = self._get_cut_bounds(z, cut)
+            s_lo = np.maximum(s_lo, lo)
+            s_hi = np.minimum(s_hi, hi)
+        for name in sel.get('named', []):
+            g, lo, hi = self._get_named_cut(z, name)
+            s_gate = s_gate * g
             s_lo = np.maximum(s_lo, lo)
             s_hi = np.minimum(s_hi, hi)
         if extra is not None:
             s_lo = np.maximum(s_lo, extra[0])
             s_hi = np.minimum(s_hi, extra[1])
 
-        m_bounds = [self._get_cut_bounds(z, cut) for cut in msk.get('mag', [])]
+        #m_bounds = [self._get_cut_bounds(z, cut) for cut in msk.get('mag', [])]
+        # Mask terms (gate, lo, hi); gates don't depend on delta.
+        one = np.ones(nM)
+        m_terms = [(one,) + tuple(self._get_cut_bounds(z, cut))
+            for cut in msk.get('mag', [])]
+        m_terms += [self._get_named_cut(z, n) for n in msk.get('named', [])]
         layers = self._get_window_layers()
 
         out = np.zeros(s_lo.shape + (len(layers),))
-        for r in range(len(m_bounds) + 1):
-            for A in itertools.combinations(m_bounds, r):
-                lo, hi = s_lo, s_hi
-                for (a_lo, a_hi) in A:
+        #for r in range(len(m_bounds) + 1):
+        #    for A in itertools.combinations(m_bounds, r):
+        #        lo, hi = s_lo, s_hi
+        #        for (a_lo, a_hi) in A:
+        for r in range(len(m_terms) + 1):
+            for A in itertools.combinations(m_terms, r):
+                lo, hi, g = s_lo, s_hi, s_gate
+                for (a_g, a_lo, a_hi) in A:
+                    g = g * a_g
                     lo = np.maximum(lo, a_lo)
                     hi = np.minimum(hi, a_hi)
                 for l, (sig, sh) in enumerate(layers):
-                    out[..., l] += (-1)**r * _p_interval(lo - sh, hi - sh, sig)
+                    out[..., l] += (-1)**r * g * _p_interval(lo - sh, hi - sh, sig)
         return np.clip(out, 0, 1)
     
-    def get_window(self, selection_criteria=None, masking_criteria=None):
+    def get_window(self, selection_criteria=None, masking_criteria=None, z=None):
         """
         W = S AND NOT (K1 OR ...), exact with scatter (see _get_window_z).
         Shape (nz, nM, 4). Only 'mag' cuts (+ a 'z' range in S).
         """
+
+        
         sel = {} if selection_criteria is None else selection_criteria
         msk = {} if masking_criteria is None else masking_criteria
         self._check_window_criteria(sel, msk)
@@ -4280,6 +4320,13 @@ class GalaxyCohort(GalaxyAggregate):
         out = np.zeros((self.halos.tab_z.size, self.halos.tab_M.size, 4))
         zlo = max(self.zdead, self.pf['final_redshift'])
         zhi = self.zform * 1.
+
+        if z is not None:
+            _z_ = self.halos.tab_z[self.get_zindex(z)]
+            if zlo <= _z_ < zhi:
+                return self._get_window_z(_z_, sel, msk)
+            return np.zeros((self.halos.tab_M.size, 4))
+        
         if 'z' in sel:
             zlo = max(zlo, sel['z'][0])
             zhi = min(zhi, sel['z'][1])
@@ -4354,6 +4401,74 @@ class GalaxyCohort(GalaxyAggregate):
         #        out[iz,:,layer] = np.clip(p, 0, 1)
 #
         #return out
+
+    def _get_cut_mag(self, z, cam_filt):
+        """Median apparent AB mag of every halo in a band (+inf if dark)."""
+        L = self._get_cut_lum(z, cam_filt)
+        with np.errstate(divide='ignore'):
+            return self.magsys.get_mag_app_from_lum(z, L)
+
+    def _get_named_cut(self, z, name):
+        """
+        Named sample as (gate, lo, hi), each (nM,). `gate` (0/1) holds the
+        colour and redshift conditions, which don't depend on delta (scatter
+        is the same in all bands); [lo, hi) is what's left, a magnitude
+        condition, as an interval in delta. A cut m < m_thr is
+        delta > (m_med - m_thr) / dmag.
+        """
+        nM = self.halos.tab_M.size
+        dmag = 2.5 / np.log(10.)
+        gate = np.ones(nM)
+        lo = np.full(nM, -np.inf)
+        hi = np.full(nM, np.inf)
+        name = name.lower()
+
+        if name == 'desi_bgs':
+            if z >= 0.5:
+                return 0. * gate, lo, hi
+            lo, hi = self._get_cut_bounds(z, ('sdss_r', (-np.inf, 19.5)))
+
+        elif name == 'desi_lrg':
+            if (z < 0.4) or (z > 1):
+                return 0. * gate, lo, hi
+            g, r, mz, W1 = [self._get_cut_mag(z, b)
+                for b in ('sdss_g', 'sdss_r', 'sdss_z', 'wise_W1')]
+            with np.errstate(invalid='ignore'):
+                is_gal = mz - W1 > 0.8 * (r - mz) - 0.6
+                is_red = (g - W1 > 2.97) | (r - W1 > 1.8)
+                # Remaining (1d) cuts are on W1 at fixed colour c = r - W1:
+                #   c > 1.83 (W1 - 17.13)         -> W1 < 17.13 + c / 1.83
+                #   (c > W1 - 16.31) or (c > 3.4) -> W1 < 16.31 + c, unless c > 3.4
+                c = r - W1
+                W1_thr = 17.13 + c / 1.83
+                W1_thr = np.where(c > 3.4, W1_thr,
+                    np.minimum(W1_thr, 16.31 + c))
+                lo = (W1 - W1_thr) / dmag
+            gate = (is_gal & is_red).astype(float)
+            lo = np.where(np.isnan(lo), np.inf, lo)   # dark halos
+
+        elif name.startswith('desi_elg'):
+            if z > 1.6:
+                return 0. * gate, lo, hi
+            g, r, mz = [self._get_cut_mag(z, b)
+                for b in ('sdss_g', 'sdss_r', 'sdss_z')]
+            with np.errstate(invalid='ignore'):
+                gr, rz = g - r, r - mz
+                is_elg = (gr < 0.5 * rz + 0.1) & (rz > 0.15)
+                is_lop = gr < -1.2 * rz + 1.3
+                is_vlo = (gr > -1.2 * rz + 1.3) & (gr < -1.2 * rz + 1.6)
+            if name.endswith('lop'):
+                is_elg &= is_lop
+            elif name.endswith('vlo'):
+                is_elg &= is_vlo
+            else:
+                is_elg &= (is_lop | is_vlo)
+            gate = is_elg.astype(float)
+
+        else:
+            raise NotImplementedError(f"Unknown named selection '{name}'")
+
+        return gate, lo, hi
     
     def _get_fsel_single_cut(self, z, selection):
         """
@@ -4670,8 +4785,8 @@ class GalaxyCohort(GalaxyAggregate):
             tab_fsel = tmp_fsel[:,:,0,:]
         elif logic == 'and':
             # If logic is AND, then
-            tab_fsel = np.min(tmp_fsel, axis=-2)
-
+            #tab_fsel = np.min(tmp_fsel, axis=-2)
+            return self.get_window(selection_criteria, z=z)[..., :2]
         elif logic == 'or':
             tab_fsel = np.max(tmp_fsel, axis=-2)
         else:
@@ -5104,17 +5219,18 @@ class GalaxyCohort(GalaxyAggregate):
         # Figure out dM/dlogL factor.
         # Add a ghost zone to the low-L end of Lh.
         # Should we just compute L at bin edges in the future?
-        dL = np.diff(Lh)
-        dL_wpad = np.concatenate(([dL.min()], dL))
-        lnL = np.log(Lh)
-        dlnL = np.diff(lnL)
-        dlog10L = np.diff(np.log10(Lh))
-        dmdlnL = np.diff(self.halos.tab_M_e) \
-                / np.concatenate(([dlnL.min()], np.abs(dlnL)))
-        
-        dMh_dlog10L = np.diff(self.halos.tab_M_e) \
-                / np.concatenate(([dlog10L.min()], np.abs(dlog10L)))
-        dMh_dlog10L[np.isnan(dMh_dlog10L)] = 0
+        with np.errstate(divide='ignore', invalid='ignore'):
+            dL = np.diff(Lh)
+            dL_wpad = np.concatenate(([dL.min()], dL))
+            lnL = np.log(Lh)
+            dlnL = np.diff(lnL)
+            dlog10L = np.diff(np.log10(Lh))
+            dmdlnL = np.diff(self.halos.tab_M_e) \
+                    / np.concatenate(([dlnL.min()], np.abs(dlnL)))
+            
+            dMh_dlog10L = np.diff(self.halos.tab_M_e) \
+                    / np.concatenate(([dlog10L.min()], np.abs(dlog10L)))
+            dMh_dlog10L[np.isnan(dMh_dlog10L)] = 0
         
         ##
         # Central pops first
@@ -5168,9 +5284,9 @@ class GalaxyCohort(GalaxyAggregate):
                         # in general, but occasionally (when mcmc'ing in a
                         # dark corner of parameter space we may get nonsense,
                         # hence the check below).
-                        lmin = np.log10(Lh[_ok==1].min() * 0.5)
-                        lmax = np.log10(Lh[_ok==1].max() * 1.5)
-
+                        lmin = np.log10(Lh[_ok==1].min()) - 6 * sigma / np.log(10)
+                        lmax = np.log10(Lh[_ok==1].max()) + 6 * sigma / np.log(10)
+                        
                         if not np.isfinite(lmax):
                             if not np.isfinite(lmin):
                                 #raise ValueError('inf lmax and lmin!')
@@ -5338,9 +5454,9 @@ class GalaxyCohort(GalaxyAggregate):
                 else:##
                     # In this case, we use new grid for second axis.
                     if larr is None:
-                        lmin = np.log10(Lh[_ok==1].min() * 0.5)
-                        lmax = np.log10(Lh[_ok==1].max() * 1.5)
-
+                        lmin = np.log10(Lh[_ok==1].min()) - 6 * sigma / np.log(10)
+                        lmax = np.log10(Lh[_ok==1].max()) + 6 * sigma / np.log(10)
+                        
                         if not np.isfinite(lmax):
                             if not np.isfinite(lmin):
                                 #raise ValueError('inf lmax and lmin!')
@@ -5390,7 +5506,7 @@ class GalaxyCohort(GalaxyAggregate):
                                 x=_lnL_[i][_ok_[i]==1], axis=0)
                         else:
                             phi_tot += np.trapezoid(_phi_[i][_ok_[i]==1][-1::-1,None] * _pdf_[i][_ok_[i]==1][-1::-1,:],
-                                x=_lnL_[i][_ok_[i]==1], axis=0)
+                                x=_lnL_[i][_ok_[i]==1][-1::-1,None], axis=0)
                             
                     # Override `Lh`
                     Lh = larr.copy()
@@ -5432,6 +5548,11 @@ class GalaxyCohort(GalaxyAggregate):
         #    "Need to revisit double-valued-ness problem in sigma=0 limit!" 
 
         phi_of_L = dndm * dmdlnL * fsel
+
+        # Halos with L = 0 have no place on a log-L axis (ln L = -inf, so
+        # dM/dlnL is NaN). Mask them as the scatter branches do (via _ok).
+        mask = np.logical_not(_ok)
+        phi_of_L = np.where(_ok, phi_of_L, 0.)
         
         lum = np.ma.array(Lh, mask=mask)
         phi = np.ma.array(phi_of_L, mask=mask, fill_value=tiny_phi)

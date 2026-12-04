@@ -360,7 +360,18 @@ class Simulation(object):
             len(scales), len(waves), zarr.size, 3))
         
         # Generate masks first
-        fmask = self.get_masks(masking_criteria, pops)
+        #fmask = self.get_masks(masking_criteria, pops)
+        # Map windows (exact NOT K, 4 layers), one per distinct mask.
+        common_mask = type(masking_criteria) in [dict, NoneType]
+        if not common_mask:
+            assert len(masking_criteria) == len(waves), \
+                "If providing list of masks must be one per channel!"
+        Kk = (lambda k: masking_criteria) if common_mask else \
+             (lambda k: masking_criteria[k])
+        kc = lambda k: 0 if common_mask else k
+        nwin = 1 if common_mask else len(waves)
+        fmap = [self.get_map_window(None, Kk(k), pops=pops)
+            for k in range(nwin)]
 
         ##
         # Loop over source populations and compute power spectrum.
@@ -419,24 +430,28 @@ class Simulation(object):
                                     ps_z[i,j,ll,k,:,:] = _pz[i,j,iell,_k_,:,:] / to_ps_units / to_ps_units2
                             continue
 
-                    if type(masking_criteria) in [dict, NoneType]:
-                        fsel1 = 1-fmask[i]
-                    else:
-                        fsel1 = 1-fmask[k][i]
-
-                    if not include_inter_pop:
+                    #if type(masking_criteria) in [dict, NoneType]:
+                    #    fsel1 = 1-fmask[i]
+                    #else:
+                    #    fsel1 = 1-fmask[k][i]
+#
+                    if not (include_inter_pop) and (i != j):
                         continue
+#
+                    #if type(masking_criteria) in [dict, NoneType]:
+                    #    fsel2 = 1-fmask[j]
+                    #else:
+                    #    fsel2 = 1-fmask[k][j]
 
-                    if type(masking_criteria) in [dict, NoneType]:
-                        fsel2 = 1-fmask[j]
-                    else:
-                        fsel2 = 1-fmask[k][j]
+                    W = fmap[kc(k)]
+                    #self._set_ihl_masks(W, Kk(k))
+
 
                     ##
                     # Cross terms only from here on
                     ps_z[i,j,:,k,:,:] = pop.get_ps_3d(scales,
                         wave_obs1=xmic[k], wave_obs2=xmic2[k],
-                        fsel1=fsel1, fsel2=fsel2,
+                        fsel1=W[i], fsel2=W[j], fsel12=W[i],
                         separate_terms=1,
                         pop2=popx, **kwargs)
                     
@@ -1507,26 +1522,39 @@ class Simulation(object):
         need |= {self.pops[i].id_num_actual for i in need}
 
         for i, pop in enumerate(self.pops):
-            if i not in need:
-                continue
-            if not pop.is_cataloged:
+            if (i not in need) or (not pop.is_cataloged):
                 continue
             if pop.id_num_actual != i:
                 continue # filled below
-            try:
-                win[i] = pop.get_window(selection_criteria, masking_criteria)
-            except NotImplementedError:
-                # named/color/Ms cuts: legacy min/max; layers 2,3 copied from
-                # layer 0 (exact for delta-independent cuts, e.g. colours).
-                f = pop.get_galaxy_subsample(selection_criteria=selection_criteria)
-                if masking_criteria is not None:
-                    f = f * (1 - pop.get_galaxy_subsample(
-                        selection_criteria=masking_criteria, logic='or'))
-                win[i] = np.concatenate([f, f[..., :1], f[..., :1]], axis=-1)
+            win[i] = pop.get_window(selection_criteria, masking_criteria)
+
+        #for i, pop in enumerate(self.pops):
+        #    if i not in need:
+        #        continue
+        #    if not pop.is_cataloged:
+        #        continue
+        #    if pop.id_num_actual != i:
+        #        continue # filled below
+        #    try:
+        #        win[i] = pop.get_window(selection_criteria, masking_criteria)
+        #    except NotImplementedError:
+        #        # named/color/Ms cuts: legacy min/max; layers 2,3 copied from
+        #        # layer 0 (exact for delta-independent cuts, e.g. colours).
+        #        f = pop.get_galaxy_subsample(selection_criteria=selection_criteria)
+        #        if masking_criteria is not None:
+        #            f = f * (1 - pop.get_galaxy_subsample(
+        #                selection_criteria=masking_criteria, logic='or'))
+        #        win[i] = np.concatenate([f, f[..., :1], f[..., :1]], axis=-1)
        
         for i, pop in enumerate(self.pops):
-            if (i in need) and (pop.id_num_actual != i):
+            if (i not in need) or (not pop.is_cataloged):
+                continue
+            if pop.id_num_actual != i:
                 win[i] = win[pop.id_num_actual]
+            for j, z in enumerate(self.halos.tab_z):
+                bad = np.logical_or(self.halos.tab_M > pop.get_Mmax(z),
+                                    self.halos.tab_M < pop.get_Mmin(z))
+                win[i,j,bad,:] = 0
 
         return win
 
@@ -1542,21 +1570,8 @@ class Simulation(object):
     def get_catalog_window(self, selection_criteria=None, masking_criteria=None,
         pops=None, masking_symmetric=True):
         """Galaxies in the catalog: S AND NOT K (K only if masking_symmetric)."""
-        win = self._get_pop_windows(selection_criteria,
+        return self._get_pop_windows(selection_criteria,
             masking_criteria if masking_symmetric else None, pops)
-        
-        #
-        for i, pop in enumerate(self.pops):
-            if (pops is not None) and (i not in pops):
-                continue
-            if not pop.is_cataloged:
-                continue
-            
-            for j, z in enumerate(self.halos.tab_z):
-                bad = np.logical_or(self.halos.tab_M > pop.get_Mmax(z),
-                                    self.halos.tab_M < pop.get_Mmin(z))
-                win[i,j,bad,:] = 0
-        return win
 
     def get_map_window(self, selection_criteria=None, masking_criteria=None,
         pops=None, selection_symmetric=0):
