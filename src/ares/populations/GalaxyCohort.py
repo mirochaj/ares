@@ -746,13 +746,6 @@ class GalaxyCohort(GalaxyAggregate):
 
         return result
 
-    def get_fmask(self, z, Mh):
-        #if (self.pf['pop_scatter_sfh'] == 0) or (not self.pf['pop_mask_use_adv']):
-        #    return np.zeros_like(Mh)
-
-        iz = np.argmin(np.abs(z - self.halos.tab_z))
-
-        return self.tab_fmask[iz,:]
 
     @property
     def _get_fsurv(self):
@@ -2726,15 +2719,14 @@ class GalaxyCohort(GalaxyAggregate):
 
         ##
         # Apply selection function
-        if selection_criteria is not None:
-            if type(selection_criteria) == np.ndarray:
-                _fsel = selection_criteria
-            else:
-                _fsel = self.get_galaxy_subsample(selection_criteria)
+        ##
+        # Selection window at this z (None -> no window).
+        if (selection_criteria is None) or (not self.is_cataloged):
+            fsel = None
+        elif isinstance(selection_criteria, np.ndarray):
+            fsel = self._get_fsel(selection_criteria, z=z)
         else:
-            _fsel = np.ones(list(self.halos.tab_dndm.shape) + [2])
-
-        fsel = self._get_fsel(_fsel, z=z)
+            fsel = self.get_window(selection_criteria, z=z)
 
         # Occupation and survival vs. subhalo mass at this redshift.
         if use_tabs:
@@ -4115,30 +4107,6 @@ class GalaxyCohort(GalaxyAggregate):
 
         return mags
 
-    @property
-    def tab_fmask(self):
-        """
-        Array of shape (redshift, mass) containing the fraction of halos
-        that satisfy the masking criteria (in self.pf['pop_mask']). If 
-        suppressing the abundance of halos, should multiply dn/dm by 
-        1 - self.tab_fmask (i.e., the fraction of surviving unmasked halos).
-        """
-        if not hasattr(self, '_tab_fmask'):
-            self._tab_fmask = self.get_galaxy_subsample(self.pf['pop_mask'], 
-                logic=self.pf['pop_mask_logic'])
-        return self._tab_fmask
-    
-    @property
-    def tab_fsel(self):
-        """
-        Array of shape (redshift, mass) containing the fraction of halos
-        that satisfy the selection criteria (in self.pf['pop_selection']).
-        """
-        if not hasattr(self, '_tab_fmask'):
-            self._tab_fmask = self.get_galaxy_subsample(self.pf['pop_selection'], 
-                logic=self.pf['pop_mask_logic'])
-        return self._tab_fmask
-    
     def get_lum_cut_from_mag_cut(self, z, selection_criteria):
         assert 'mag' in selection_criteria.keys(), \
             "Must provide 'mag' cut only!"
@@ -4337,70 +4305,6 @@ class GalaxyCohort(GalaxyAggregate):
         return out
     
     get_catalog_window = get_window
-    #def get_catalog_window(self, selection_criteria, masking_criteria=None):
-    #    """
-    #    Fraction of galaxies in each (z, Mh) bin that satisfy all selection
-    #    cuts (AND) and are not removed by any mask cut (OR), treating every
-    #    magnitude cut as a constraint on the *same* lognormal draw.
-#
-    #    Unlike combining per-cut probabilities with min/max/products, this is
-    #    exact with scatter. Only 'mag' cuts (and a 'z' range in the
-    #    selection) are supported.
-#
-    #    Returnsf
-    #    -------
-    #    Array of shape (nz, nM, 2): layer 0 is the probability, layer 1 the
-    #    hard window (no scatter), as in get_galaxy_subsample.
-    #    """
-    #    return self.get_window(selection_criteria, masking_criteria)
-        #sel = {} if selection_criteria is None else selection_criteria
-        #msk = {} if masking_criteria is None else masking_criteria
-        #for crit in (sel, msk):
-        #    other = set(crit) - {'mag', 'z'}
-        #    if other:
-        #        raise NotImplementedError(
-        #            f"get_catalog_window only supports 'mag'/'z' cuts, got {other}")
-        #assert 'z' not in msk, "Redshift cuts in masks not supported."
-#
-        #sigma = self.pf['pop_scatter_sfh']
-        #nM = self.halos.tab_M.size
-        #out = np.zeros((self.halos.tab_z.size, nM, 2))
-#
-        #zlo = max(self.zdead, self.pf['final_redshift'])
-        #zhi = self.zform * 1.
-        #if 'z' in sel:
-        #    zlo = max(zlo, sel['z'][0])
-        #    zhi = min(zhi, sel['z'][1])
-#
-        #for iz, z in enumerate(self.halos.tab_z):
-        #    if (z < zlo) or (z >= zhi):
-        #        continue
-#
-        #    # Selection: intersection of intervals (still one interval).
-        #    s_lo = np.full(nM, -np.inf)
-        #    s_hi = np.full(nM, np.inf)
-        #    for cut in sel.get('mag', []):
-        #        lo, hi = self._get_cut_bounds(z, cut)
-        #        s_lo = np.maximum(s_lo, lo)
-        #        s_hi = np.minimum(s_hi, hi)
-#
-        #    m_bounds = [self._get_cut_bounds(z, cut)
-        #                for cut in msk.get('mag', [])]
-#
-        #    # P(S and not (K1 or ... or Kn)), by inclusion-exclusion.
-        #    # Every term is a single interval, so this is exact.
-        #    for layer, sig in ((0, sigma), (1, 0)):
-        #        p = np.zeros(nM)
-        #        for r in range(len(m_bounds) + 1):
-        #            for A in itertools.combinations(m_bounds, r):
-        #                lo, hi = s_lo, s_hi
-        #                for (a_lo, a_hi) in A:
-        #                    lo = np.maximum(lo, a_lo)
-        #                    hi = np.minimum(hi, a_hi)
-        #                p += (-1)**r * _p_interval(lo, hi, sig)
-        #        out[iz,:,layer] = np.clip(p, 0, 1)
-#
-        #return out
 
     def _get_cut_mag(self, z, cam_filt):
         """Median apparent AB mag of every halo in a band (+inf if dark)."""
@@ -4429,7 +4333,7 @@ class GalaxyCohort(GalaxyAggregate):
             lo, hi = self._get_cut_bounds(z, ('sdss_r', (-np.inf, 19.5)))
 
         elif name == 'desi_lrg':
-            if (z < 0.4) or (z > 1):
+            if (z < 0.4) or (z > 1.1):
                 return 0. * gate, lo, hi
             g, r, mz, W1 = [self._get_cut_mag(z, b)
                 for b in ('sdss_g', 'sdss_r', 'sdss_z', 'wise_W1')]
@@ -4469,343 +4373,6 @@ class GalaxyCohort(GalaxyAggregate):
             raise NotImplementedError(f"Unknown named selection '{name}'")
 
         return gate, lo, hi
-    
-    def _get_fsel_single_cut(self, z, selection):
-        """
-        Docstring for _get_fsel_single_cut
-        
-        :param self: Description
-        :param z: Description
-        :param selection: Description
-        """
-        cam_filt, cut = selection
-    
-        x, band, units, cam, filt, mag_lo, mag_hi = \
-            self.get_band_rest_from_camfilt(z, cam_filt, cut)
-      
-        ##
-        # Convert the masking depth to luminosity at this redshift.
-        lum_hi = self.magsys.get_lum_from_mag_app(z, mag_lo) \
-            if np.isfinite(mag_lo) else np.inf
-        lum_lo = self.magsys.get_lum_from_mag_app(z, mag_hi) \
-            if np.isfinite(mag_hi) else 0
-    
-        ln_lum_hi = np.log(lum_hi)
-        ln_lum_lo = np.log(lum_lo)
-    
-        # Lh(Mh|z)
-        Lh = self.get_lum(z, x=x, 
-            units=units, band=band, cam=cam, filt=filt,
-            units_out='erg/s/Hz', total_sat=False)
-        
-        sigma = self.pf['pop_scatter_sfh']
-
-        fsel = np.zeros((self.halos.tab_M.size, 2))
-
-        if (sigma == 0):
-            fsel[np.logical_and(Lh>=lum_lo, Lh<lum_hi),:] = 1
-        else:    
-                    
-            # Keep the mag cut in layer 1 and put the general
-            # solution in layer 0
-            fsel[:,1] = np.logical_and(Lh >= lum_lo,
-                                       Lh <  lum_hi)
-            
-            mu = np.log(Lh)
-        
-            ##
-            # If using simple mag cut, we can do this 
-            # analytically at each z.
-            # Just be careful to check for 0 and inf 
-            # to avoid NaNs
-            p_hi = 1 if np.isinf(lum_hi) else \
-                0.5 * erfc((mu - ln_lum_hi) / sigma / root2)
-            p_lo = 0 if lum_lo == 0 else \
-                0.5 * erfc((mu - ln_lum_lo) / sigma / root2)
-            fsel[:,0] = p_hi - p_lo
-
-        return fsel
-    
-    def get_galaxy_subsample(self, selection_criteria=None, z=None, return_fraction=True, 
-        dlam=20, logic='and'):
-        """
-        If the relationship between halo mass and galaxy luminosity is not 1:1,
-        we have to be more careful in our construction of the source mask.
-
-        In this case, there's more of an occupation fraction kind of cut on the
-        galaxy population, since some fraction of lower mass halos will pop
-        up above our desired cut.
-        """
-
-        # This is like an occupation fraction, i.e., it's the fraction of
-        # galaxies in a given halo mass bin that satisfy our cut.
-        #if is_mask:
-        #    tab_fsel = np.zeros((self.halos.tab_z.size, self.halos.tab_M.size, 2))
-        #else:
-        
-        tab_fsel = np.ones((self.halos.tab_z.size, self.halos.tab_M.size, 2))
-        if (selection_criteria is None) or (not self.is_cataloged):
-            if z is None:
-                return tab_fsel
-            else:
-                return tab_fsel[0,:,:]
-            
-        ##
-        # Otherwise, general case
-        #if self.pf['pop_mask_wave'] is not None:
-        #    tmp_mask = np.ones((self.halos.tab_z.size, self.halos.tab_M.size, 1))
-        #else:
-        #    tmp_mask = np.ones((self.halos.tab_z.size, self.halos.tab_M.size,
-        #        len(self.pf['pop_mask'])))
-
-        ##
-        # If there's no selection, just use Mmax
-        #if (selection_criteria is None):# and (self.pf['pop_mask_wave'] is None):
-        #    # Just apply Mmax at each redshift. Not clear that this is actually
-        #    # necessary but doesn't hurt.
-        #    for i, z in enumerate(self.halos.tab_z):
-        #        Mmax = self.get_Mmax(z)
-        #        tab_fsel[i,self.halos.tab_M >= Mmax] = 0
-        #    if return_fraction:
-        #        return tab_fsel
-        #    else:
-        #        return self.halos.tab_dndlnm * self.tab_focc * tab_fsel
-
-        ##
-        # More complex cases up next.
-        select_on_z = 'z' in selection_criteria
-        select_on_mag = 'mag' in selection_criteria
-        select_on_color = 'color' in selection_criteria \
-                       or 'cmd' in selection_criteria
-        #select_on_multi_band_cut = False
-        if 'mag' in selection_criteria:
-            _bands = []
-            for element in selection_criteria['mag']:
-                if element[0] not in _bands:
-                    _bands.append(element[0])
-
-            select_on_multi_band_cut = len(_bands) > 1
-
-        if select_on_color:
-            raise NotImplemented('Havent implemented color selection yet')
-        #if select_on_multi_band_cut and logic == 'and':
-        #    raise NotImplemented('Havent implemented multi-band mag cuts yet.')
-
-        ##
-        # Life is simpler if we're just doing redshift and/or magnitude 
-        # cuts in a single band.
-
-        zlo = max(self.zdead, self.pf['final_redshift'])
-        zhi = self.zform * 1.
-
-        if select_on_z:
-            zlo = max(zlo, selection_criteria['z'][0])
-            zhi = min(zhi, selection_criteria['z'][1])
-
-        # Short-hand for log-normal scatter.
-        sigma = self.pf['pop_scatter_sfh']
-
-        if select_on_mag:
-            nselect = len(selection_criteria['mag'])
-        else:
-            nselect = 1
-
-        # Loop over different masks.
-        
-        # Synthesize galaxy mags one redshift at a time.
-        
-        num_sel = 0
-        if select_on_z:
-            num_sel += 1
-        
-        if select_on_mag:
-            num_sel += len(selection_criteria['mag'])
-
-        if 'named' in selection_criteria:
-            assert len(selection_criteria['named']) == 1
-            num_sel += len(selection_criteria['named'])
-
-        tmp_fsel = np.zeros((self.halos.tab_z.size, self.halos.tab_M.size, 
-                num_sel, 2))
-        
-        if z is not None:
-            iz = self.get_zindex(z)
-        else:
-            iz = None
-            
-        h_tot = 0
-
-        for i, _z_ in enumerate(self.halos.tab_z):    
-            if (_z_ < zlo) or (_z_ >= zhi):
-                continue
-
-            if (z is not None) and (i != iz):
-                continue
-
-            if select_on_z:
-                tmp_fsel[i,:,h_tot,:] = 1
-                h_tot += 1
-
-            if select_on_mag:
-                #single_cut = len(selection_criteria['mag']) == 1
-                for h, selection in enumerate(selection_criteria['mag']):
-                    tmp_fsel[i,:,h_tot,:] = \
-                            self._get_fsel_single_cut(_z_, selection)
-                                        
-                    h_tot += 1
-    
-            ##
-            # Named selection criteria, e.g., "desi_lrg"
-            if 'named' in selection_criteria:
-
-                assert len(selection_criteria['named']) == 1
-        
-                ##
-                # On to more complicated selections
-                for h, selection in enumerate(selection_criteria['named']):
-                    
-                    ##
-                    # Have hard-coded option for known samples like DESI-LRG/ELG?
-                    if selection.lower() == 'desi_bgs':
-
-                        if _z_ < 0.5:
-                            tmp_fsel[i,:,h_tot,:] = \
-                                self._get_fsel_single_cut(_z_, 
-                                ('sdss_r', (-np.inf, 19.5)))
-                        
-                    elif selection.lower() == 'desi_lrg':
-
-                        if (_z_ < 0.4) or (_z_ > 1):
-                            h_tot += 1
-                            continue
-    
-                        _x_, mags = self.get_mags(_z_, 
-                            absolute=False, cam='sdss', filters=['g', 'r', 'z']
-                            )
-                        _x_, mag_W1 = self.get_mags(_z_, 
-                            absolute=False, cam='wise', filters=['W1']
-                            )
-                                                
-                        ##
-                        # Adjust mags due to scatter as post-processing step?
-                        sigma = self.pf['pop_scatter_sfh']
-
-                        mag_g, mag_r, mag_z, = mags.T - (2.5 / np.log(10) / 2.) * sigma**2
-                        mag_W1 = mag_W1[:,0] - (2.5 / np.log(10) / 2.) * sigma**2
-
-                        ##
-                        # Need g,r,z,W1 mags
-    
-                        # Note: using numbers appropriate for the north
-
-                        # Should we add g fib mag here?? or handle in post?
-
-                        # Is a galaxy? z - W1 > 0.8 x (r - z) - 0.6
-                        is_gal = mag_z - mag_W1 > 0.8 * (mag_r - mag_z) - 0.6
-                    
-                        # Higher z and not blue
-                        is_red = np.logical_or((mag_g - mag_W1) > 2.97, (mag_r - mag_W1 > 1.8))
-                    
-                        # Is bright and helps redshift dist?
-                        # (1d) (r - W1 > 1.8 x (W1 - 17.14)) AND
-                        # (1d) (r - W1 > W1 - 16.31) OR (r - W1 > 3.4)
-                        
-                        is_good_z = np.logical_and(mag_r - mag_W1 > 1.83 * (mag_W1 - 17.13),
-                            np.logical_or(mag_r - mag_W1 > mag_W1 - 16.31, mag_r - mag_W1 > 3.4))
-                    
-                        tmp_fsel[i,:,h_tot,1] = is_gal * is_red * is_good_z
-    
-                        # Will we ever do something more sophisticated?
-                        tmp_fsel[i,:,h_tot,0] = tmp_fsel[i,:,h_tot,1]
-
-                    elif selection.lower().startswith('desi_elg'):
-                        # No [OII] therefore z unreliable
-                        if (_z_ > 1.6):
-                            h_tot += 1
-                            continue
-
-                        _x_, mags = self.get_mags(_z_, 
-                            absolute=False, cam='sdss', filters=['g', 'r', 'z']
-                            )
-                        
-                        mag_g, mag_r, mag_z, = \
-                            mags.T - (2.5 / np.log(10) / 2.) * sigma**2
-                        
-                        ##
-                        # Adjust mags due to scatter as post-processing step?
-                        sigma = self.pf['pop_scatter_sfh']
-
-                        is_elg = np.logical_and(
-                            mag_g - mag_r < 0.5 * (mag_r - mag_z) + 0.1,
-                            mag_r - mag_z > 0.15
-                            )
-
-                        
-                        is_lop = mag_g - mag_r < -1.2 * (mag_r - mag_z) + 1.3
-                        is_vlo = np.logical_and(
-                            mag_g - mag_r > -1.2 * (mag_r - mag_z) + 1.3,
-                            mag_g - mag_r < -1.2 * (mag_r - mag_z) + 1.6
-                        )
-
-                        if selection.lower().endswith('lop'):
-                            is_elg = np.logical_and(is_elg, is_lop)
-                        elif selection.lower().endswith('vlo'):
-                            is_elg = np.logical_and(is_elg, is_vlo)
-                        else:
-                            is_elg = np.logical_and(is_elg, 
-                                np.logical_or(is_vlo, is_lop)
-                                )
-
-                        # Been adding this via 'mag' selection
-                        # to keep it more free
-                        #is_elg = np.logical_and(is_elg, 
-                        #         np.logical_and(mag_g < 24, mag_g > 20))
-
-                        tmp_fsel[i,:,h_tot,1] = is_elg
-    
-                        # Will we ever do something more sophisticated?
-                        tmp_fsel[i,:,h_tot,0] = is_elg
-
-                    else:
-                        raise NotImplemented('help')
-                    
-                    h_tot += 1
-                
-
-            ##
-            # Done with selection loop. Reset counter.
-            h_tot = 0
-
-        ##
-        # Done with redshift
-                    
-        ###
-        ## Enforce logic of how we combine selections
-        if tmp_fsel.shape[-2] == 1:
-            tab_fsel = tmp_fsel[:,:,0,:]
-        elif logic == 'and':
-            # If logic is AND, then
-            #tab_fsel = np.min(tmp_fsel, axis=-2)
-            return self.get_window(selection_criteria, z=z)[..., :2]
-        elif logic == 'or':
-            tab_fsel = np.max(tmp_fsel, axis=-2)
-        else:
-            raise NotImplementedError('pop_mask_logic must be `and` or `or`.')
-
-        ## Occasionally we get values of 1 + numbers of order machine precision.
-        ## This will cause major problems down the line when we, e.g.,
-        ## retrieve the unmasked fraction 1 - fmask, and get negative numbers.
-        ## Hence this (I think quite reasonable) kludge to enforce values <= 1.
-        tab_fsel[tab_fsel>1] = 1
-
-        ## Same goes for the other side of things
-        tab_fsel[tab_fsel<0] = 0
-
-        if z is not None:
-            iz = self.get_zindex(z)
-            return tab_fsel[iz]
-
-        return tab_fsel
     
     def _get_fsel(self, fsel, z=None):
         """
@@ -4958,76 +4525,6 @@ class GalaxyCohort(GalaxyAggregate):
         else:
             return num
 
-    def _get_mask_info(self):
-        if self.pf['pop_mask'] is not None:
-            return self.pf['pop_mask']
-        
-        return [(self.pf['pop_mask_wave'], self.pf['pop_mask_mag'])]
-
-    def get_mask(self):
-        """
-        This function returns an array of length `self.halos.tab_z` containing
-        the masking depth (as supplied via pop_mask) as a maximum halo mass.
-        """
-
-        if (self.pf['pop_mask'] is None) and (self.pf['pop_mask_wave'] is None):
-            return self._tab_Mmax * np.ones_like(self.halos.tab_z)
-
-        if (self.pf['pop_scatter_sfh'] > 0) and (not self.pf['pop_mask_use_adv']):
-            return 1 - self.get_galaxy_subsample(self.pf['pop_mask'])
-
-        tmp = np.zeros_like(self.halos.tab_z)
-        for i, z in enumerate(self.halos.tab_z):
-
-            if self.pf['pop_mask_interp'] is not None:
-                if i % self.pf['pop_mask_interp'] != 0:
-                    continue
-
-            # Loop over masking thresholds
-            Mh_lim = self._tab_Mmax[i]
-            for j, mask in enumerate(self._get_mask_info()):
-                if len(mask) == 2:
-                    mwave, mlim = mask
-                    _mags, Mh_lim_j = self.get_Mmax_from_maglim(z, mwave, mlim)
-                    Mh_lim = min(Mh_lim, Mh_lim_j)
-                else:
-                    mwave, mlim, mags = mask
-                    # inf means 0 = flux, set to some impossibly faint
-                    # magnitude to avoid issues
-                    if not np.any(np.isfinite(mags[i,:])):
-                        continue
-
-                    ok = np.isfinite(mags[i])
-                    if ok.sum() == 0:
-                        continue
-
-                    cand = 10**np.interp(mlim, mags[i,ok==1][-1::-1],
-                        np.log10(self.halos.tab_M[ok==1])[-1::-1],
-                        left=np.log10(self.halos.tab_M.max()),
-                        right=np.log10(self.halos.tab_M.min()))
-
-                    Mh_lim = min(Mh_lim, cand)
-
-            tmp[i] = Mh_lim
-
-        if self.pf['pop_mask_interp'] is not None:
-            skip = self.pf['pop_mask_interp']
-
-            # Interpolate in time if we're regularly spaced there.
-            if self.pf['halo_dt'] is not None:
-                mask = 10**np.interp(self.halos.tab_t,
-                    self.halos.tab_t[::skip][-1::-1],
-                    np.log10(tmp[::skip][-1::-1]),
-                        left=tmp.min(), right=tmp.max())
-            else:
-                mask = 10**np.interp(self.halos.tab_z,
-                    self.halos.tab_z[::skip], np.log10(tmp[::skip]),
-                    left=tmp.min(), right=tmp.max())
-        else:
-            mask = tmp
-
-        return mask
-
     def _get_fsel_winterp(self, z, selection_criteria, Lh, Lh_orig=None):
         """
         All this routine is doing is doing the usual call to 
@@ -5041,15 +4538,18 @@ class GalaxyCohort(GalaxyAggregate):
         if selection_criteria is None:
             return np.ones((Lh.size, 2))
         
-        _fsel = self.get_galaxy_subsample(
-            selection_criteria=selection_criteria, z=z)
+        if not self.is_cataloged:
+            return np.ones((Lh.size, 2))
+        
+        # [P, hard] at this z, per halo mass.
+        _fsel = self.get_window(selection_criteria, z=z)[:, :2]
         
         if np.all(_fsel == 0):
             return np.zeros((Lh.size, 2))
         
         if (Lh_orig is None):
             assert Lh.size == _fsel.shape[0]
-            return _fsel[:,0,:]
+            return _fsel
                 
         fsel = np.zeros((Lh.size, 2))
         igt0 = np.argwhere(_fsel[:,0] > 0) # right now equivalent to == 1 here 

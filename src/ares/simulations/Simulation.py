@@ -309,7 +309,7 @@ class Simulation(object):
         elif flux_units.lower() == 'cgs':
             to_ps_units = 1 / cm_per_mpc**2
         else:
-            raise NotImplemented('help')
+            raise NotImplementedError('help')
         
         if flux_units2 is None:
             flux_units2 = flux_units
@@ -321,14 +321,14 @@ class Simulation(object):
         elif flux_units2.lower() == 'cgs':
             to_ps_units2 = 1 / cm_per_mpc**2
         else:
-            raise NotImplemented('help')
+            raise NotImplementedError('help')
         
 
         #if wave_units.lower().startswith('mic'):
         #    pass
 #
         #else:
-        #    raise NotImplemented('help')
+        #    raise NotImplementedError('help')
 
         # Do some error-handling if waves is 2-D: means the user provided
         # bandpasses instead of a set of wavelengths.
@@ -351,16 +351,12 @@ class Simulation(object):
         xmic2 = get_wave_or_equivalent(waves2, wave_units2, 'mic')
 
         zarr = self.halos.tab_z
-        #ps = np.zeros((len(self.pops), len(scales), len(waves), len(zarr)))
-        #px = np.zeros((len(self.pops), len(self.pops), len(scales), len(waves), len(zarr)))
-        # Save contributing pieces
 
-        # Save redshift chunks
+        # Save by redshift and by term (last dimension of 3)
         ps_z = np.zeros((len(self.pops), len(self.pops),
             len(scales), len(waves), zarr.size, 3))
         
         # Generate masks first
-        #fmask = self.get_masks(masking_criteria, pops)
         # Map windows (exact NOT K, 4 layers), one per distinct mask.
         common_mask = type(masking_criteria) in [dict, NoneType]
         if not common_mask:
@@ -417,7 +413,7 @@ class Simulation(object):
                                 f"Mismatch in _chan_[k]={_chan_[k]} and wave={wave}!"
 
                             if not np.allclose(xmic2[k], xmic[k]):
-                                raise NotImplemented('need to be careful with caching for internal cross')
+                                raise NotImplementedError('need to be careful with caching for internal cross')
                             
                             if (_ell_.size == scales.size) \
                                 and np.allclose(_ell_, scales):
@@ -495,152 +491,7 @@ class Simulation(object):
             waves=xmic, waves2=xmic2)
 
         return ps
-    
-    def get_galaxy_subsample(self, selection_criteria, pops=None,
-        return_fraction=True, is_mask=0, logic='and'):
-        """
-        Subject model galaxies to cuts in redshift, magnitude, and/or color.
 
-        .. note :: This is used both for masking and for sample selection. Note 
-            that if selection_criteria is None, we return ones (all galaxies are 
-            selected). 
-
-        Parameters
-        ----------
-        selection_criteria : dict
-
-        Returns
-        -------
-        A 3-D array with dimensions corresponding to (population, z, Mh).
-        Each element is the fraction of halos that satisfy the selection criteria.
-
-        """
-        
-        # For a mask, our default is to NOT mask, so we initialize the f_sel
-        # array to zeros
-        if is_mask:
-            f_sel = np.zeros((len(self.pops), self.halos.tab_z.size, 
-                self.halos.tab_M.size, 2))
-        # For selection, we initialize to 1 (default to selecting all galaxies).
-        else:    
-            f_sel = np.ones((len(self.pops), self.halos.tab_z.size, 
-                self.halos.tab_M.size, 2))
-                        
-        if selection_criteria is None:
-            return f_sel
-        
-        for i, pop in enumerate(self.pops):
-            if pops is not None:
-                if i not in pops:
-                    continue
-
-            # IHL detector
-            if (not pop.is_cataloged):
-
-                # Check for masking according to central properties
-                if pop.pf['pop_ihl_suppression'] in [0, False, None]:
-                    continue
-
-                # Otherwise, doing something tricky.
-                # Need to pass mask of centrals into IHL population.
-                if pop.pf['pop_ihl_suppression'] == 1:
-                    pop.tab_fmask_for_ihl = f_sel[0,:,:,1]
-                elif pop.pf['pop_ihl_suppression'] == 2:
-                    pop.tab_fmask_for_ihl = f_sel[2,:,:,1]
-                elif pop.pf['pop_ihl_suppression'] == 3:
-                    pop.tab_fmask_for_ihl = f_sel[0,:,:,1]
-                else:
-                    raise NotImplementedError('help')
-
-                continue
-
-            f_sel[i,:,:,:] = pop.get_galaxy_subsample(
-                selection_criteria=selection_criteria, 
-                return_fraction=return_fraction, logic=logic)
-            
-            ##
-            # Need to make sure we mask out / de-select galaxies in 
-            # halos outside our modeled range. 
-            for j, z in enumerate(self.halos.tab_z):
-                bad = np.logical_or(self.halos.tab_M > pop.get_Mmax(z),
-                                    self.halos.tab_M < pop.get_Mmin(z))
-                if is_mask:
-                    f_sel[i,j,bad==1,0] = 1
-                    f_sel[i,j,bad==1,1] = 1
-                else:
-                    f_sel[i,j,bad==1,0] = 0
-                    f_sel[i,j,bad==1,1] = 0
-
-
-        ##
-        # Subtle thing: need to pre-emptively take union of
-        # masks for different sources that are really the same, e.g.,
-        # a HMXB population that is a different ARES source pop (by ID number)
-        # but live in the same galaxies as population 0 (star-forming galaxies).
-        for i, pop in enumerate(self.pops):
-            if pops is not None:
-                if i not in pops:
-                    continue
-
-            if pop.id_num_actual == i:
-                continue
-            
-            if self.pf['verbose']:
-                print(f"! Taking union masks for pop={pop.id_num_actual} and pop={i}.")
-                
-            f_sel[i,:,:,:] *= f_sel[pop.id_num_actual,:,:,:]
-            f_sel[pop.id_num_actual,:,:,:] *= f_sel[i,:,:,:]
-
-        return f_sel
-    
-    def get_masks(self, masking_criteria, pops=None, mask_logic='or'):
-        """
-        Take a set of masking criteria and compute the fraction of galaxies
-        masked in every (z, Mh) bin.
-
-        Parameters
-        ----------
-        masking_criteria : dict, list
-            Generally our masks are supplied via, e.g., {'mag': [('sdss_z', 22)]}, 
-            which means mask out galaxies brighter than 22nd magnitude (AB) in the
-            SDSS z-band. Note that this criterion is in a list -- you can in principle
-            provide more mag cuts that will be applied using `mask_logic`.
-
-            If you provide a list instead, each element must be a dictionary as 
-            above. Use of a list implies that a different mask is used for each
-            spectral band, so the list should have the same length as the number
-            of bands.
-
-        Returns
-        -------
-        If `masking_criteria` is a dictionary (same mask for all bands), the output
-        is an array of shape (number of populations, num redshifts, num halo masses), 
-        where each element is the fraction of galaxies satisfying the masking 
-        criteria. If `masking_criteria` is a list, the output will have an additional
-        zeroth axis corresponding to the number of channels.
-
-        """
-        ##
-        # Need to determine fraction of halos that are masked
-        if masking_criteria is None:
-            print(f"! WARNING: did you mean not to provide a mask?")
-            fmask = np.zeros((len(self.pops), 
-                len(self.halos.tab_z), len(self.halos.tab_M), 2))
-        else:
-            if type(masking_criteria) == dict:
-                fmask = self.get_galaxy_subsample(selection_criteria=masking_criteria, 
-                    pops=pops, 
-                    is_mask=1, logic=mask_logic)
-            else:
-                fmask = []
-                for mask in masking_criteria:
-                    fmask.append(self.get_galaxy_subsample(selection_criteria=mask, 
-                        pops=pops, 
-                        is_mask=1, logic=mask_logic))
-
-        self._fmask = np.array(fmask)
-        return self._fmask
-    
     def get_ebl_xcorr(self, scales, waves, zbins, 
         selection_criteria, masking_criteria, 
         selection_symmetric=False, masking_symmetric=True,
@@ -737,7 +588,7 @@ class Simulation(object):
         if wave_units.lower().startswith('mic'):
             pass
         else:
-            raise NotImplemented('help')
+            raise NotImplementedError('help')
         
         if flux_units.lower() == 'si':
             to_ps_units = cm_per_m**2 / erg_per_s_per_nW / cm_per_mpc**2
@@ -746,7 +597,7 @@ class Simulation(object):
         elif flux_units.lower() == 'cgs':
             to_ps_units = 1. / cm_per_mpc**2
         else:
-            raise NotImplemented('help')
+            raise NotImplementedError('help')
 
         ps = np.zeros((len(scales), len(waves), len(zbins)))
         
@@ -1137,14 +988,6 @@ class Simulation(object):
             zlo_ext = below.max() if below.size else zarr.min()
             zhi_ext = above.min() if above.size else zarr.max()
 
-            #galaxy_prop = {'z': (zlo_ext, np.nextafter(zhi_ext, np.inf))}
-            #if selection_criteria is not None:
-            #    galaxy_prop.update(selection_criteria)
-            #
-            ###
-            ## Need to determine fraction of halos that are selected 
-            #fsel = self.get_galaxy_subsample(selection_criteria=galaxy_prop, pops=pops)
-
             # Restrict the catalog window to this z bin (plus one grid point
             # of buffer on each side for integrate_with_subgrid_interp).
             zkeep = np.logical_and(zarr >= zlo_ext, zarr <= zhi_ext)
@@ -1464,7 +1307,6 @@ class Simulation(object):
         
         ##
         # Front-load selection function calculation
-        #fsel = self.get_galaxy_subsample(selection_criteria, pops=pops)
 
         # Loop over populations and save results for each one separately
         num_by_pop = {}
@@ -1528,24 +1370,6 @@ class Simulation(object):
                 continue # filled below
             win[i] = pop.get_window(selection_criteria, masking_criteria)
 
-        #for i, pop in enumerate(self.pops):
-        #    if i not in need:
-        #        continue
-        #    if not pop.is_cataloged:
-        #        continue
-        #    if pop.id_num_actual != i:
-        #        continue # filled below
-        #    try:
-        #        win[i] = pop.get_window(selection_criteria, masking_criteria)
-        #    except NotImplementedError:
-        #        # named/color/Ms cuts: legacy min/max; layers 2,3 copied from
-        #        # layer 0 (exact for delta-independent cuts, e.g. colours).
-        #        f = pop.get_galaxy_subsample(selection_criteria=selection_criteria)
-        #        if masking_criteria is not None:
-        #            f = f * (1 - pop.get_galaxy_subsample(
-        #                selection_criteria=masking_criteria, logic='or'))
-        #        win[i] = np.concatenate([f, f[..., :1], f[..., :1]], axis=-1)
-       
         for i, pop in enumerate(self.pops):
             if (i not in need) or (not pop.is_cataloged):
                 continue
@@ -1721,7 +1545,7 @@ class Simulation(object):
             tab_f = pop.tab_focc[iz,:]
 
             if cut_in_flux:
-                raise NotImplemented('help')
+                raise NotImplementedError('help')
             elif cut_in_mass:
                 if type(limit) in [list, tuple, np.ndarray]:
                     lo, hi = limit
