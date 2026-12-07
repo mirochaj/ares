@@ -526,13 +526,9 @@ class Simulation(object):
             cuts used to select galaxies. At the moment, this is just a
             magnitude cut provided as, e.g.,
             > selection_criteria={'mag': [('sdss_z', 22)], 'z': (0, 1)}
-            Note that you can also pass in an np.ndarray which is the output
-            of a previous call of the form 
-            > self.get_galaxy_subsample(selection_criteria)
         masking_criteria : dict
             Like `selection_criteria`, but defines the properties of galaxies
-            to be masked out. Can also pass an array if you have already
-            mapped the criteria into an array via `get_masks`.
+            to be masked out. 
         selection_symmetric : bool
             If True, galaxies that satisfy the selection criteria are
             also nulled in the map. By default, this is False because this
@@ -1355,7 +1351,19 @@ class Simulation(object):
         return num_by_pop
 
     def _get_pop_windows(self, selection_criteria, masking_criteria, pops):
-        """(npops, nz, nM, 4); all-ones for skipped / non-cataloged pops."""
+        """
+        Create 'windows' for each population that apply the selection and
+        masking criteria across all redshifts and halo masses. Each value
+        is like an occupation fraction -- what fraction of halos in that
+        particular population, redshift, and mass bin satisfy the 
+        the selection and mask -- and is a multiplicative factor applied
+        to integrals over galaxy populations.
+
+        Returns
+        -------
+        A 4-D array, of shape (npops, nz, nM, 4).   
+
+        """
         win = np.ones((len(self.pops), self.halos.tab_z.size,
             self.halos.tab_M.size, 4))
         
@@ -1393,16 +1401,25 @@ class Simulation(object):
 
     def get_catalog_window(self, selection_criteria=None, masking_criteria=None,
         pops=None, masking_symmetric=True):
-        """Galaxies in the catalog: S AND NOT K (K only if masking_symmetric)."""
+        """
+        Given the selection and masking criteria, this routine determines what
+        fraction of halos are retained by any catalog. By default, masking is
+        symmetric, in that any galaxy removed in the mask will also be removed
+        by the catalog.
+        """
         return self._get_pop_windows(selection_criteria,
             masking_criteria if masking_symmetric else None, pops)
 
     def get_map_window(self, selection_criteria=None, masking_criteria=None,
         pops=None, selection_symmetric=0):
         """
-        Sources left in the intensity map:
-          0 -> NOT K;  +1 -> S AND NOT K;  -1 -> (NOT S) AND NOT K.
-        The -1 case is exact by subtraction (every layer is linear in 1_W).
+        Given the selection and masking criteria, this routine determines what
+        fraction of halos are retained in any map. Selection is asymmetric by
+        default, which means that objects that do NOT satisfy the selection
+        criteria are NOT removed from the map. This makes sense: most galaxies
+        are not selected (e.g., too faint), but we couldn't remove them from 
+        maps even if we wanted to. However, it can still be useful to apply
+        symmetric selection to perform sanity checks.
         """
         notK = self._get_pop_windows(None, masking_criteria, pops)
         if selection_symmetric == 0:
@@ -1418,10 +1435,11 @@ class Simulation(object):
         pops=None, selection_symmetric=0, masking_symmetric=True,
         map_masking_criteria=None):
         """
-        Same galaxy in the catalog AND in the map (cross-shot, same-object
-        1-h): S AND NOT (K_cat OR K_map); empty if selection_symmetric == -1.
-        `map_masking_criteria` defaults to `masking_criteria` (per-channel
-        masks pass their own).
+        On small scales, we need a 'joint window' that describes the fraction
+        of halos that satisfy the selection and mask. It's a special case
+        because both selections are applied to the same galaxies, and so
+        multiplying more than one cut together yields an erroneous result 
+        (they are not independent).
         """
         if selection_symmetric == -1:
             return np.zeros((len(self.pops), self.halos.tab_z.size,
@@ -1436,14 +1454,6 @@ class Simulation(object):
     @property
     def pops(self):
         return self.sim_gs.medium.field.pops
-
-    #@property
-    #def pops(self):
-    #    if not hasattr(self, '_pops'):
-    #        self._pops = CompositePopulation(pf=self.pf, cosm=self.cosm,
-    #            **self._kwargs).pops
-
-    #    return self._pops
 
     @property
     def grid(self):
