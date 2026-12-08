@@ -524,6 +524,23 @@ class GalaxyCohort(GalaxyAggregate):
                     for i in range(self.halos.tab_z.size)])
 
         return self._tab_MAR_at_Mmin_
+    
+    def _memo_zM(self, name, func, kwargs):
+        """Cache func(z, tab_M) per scalar z."""
+        if set(kwargs) != {'z', 'Mh'} or np.ndim(kwargs['z']) != 0 \
+           or kwargs['Mh'] is not self.halos.tab_M:
+            return func(**kwargs)
+    
+        cache = self.__dict__.setdefault('_memo_zM_', {})
+    
+        key = (name, float(kwargs['z']))
+    
+        if key not in cache:
+            val = np.array(func(**kwargs) * np.ones_like(self.halos.tab_M))
+            val.flags.writeable = False     # catch any in-place mutation by callers
+            cache[key] = val
+
+        return cache[key]
 
     def _get_luminosity_density(self, Emin=None, Emax=None):
         """
@@ -738,8 +755,10 @@ class GalaxyCohort(GalaxyAggregate):
         Get occupation fraction.
         """
 
+        #if hasattr(self, '_get_focc_'):
+        #    return self._get_focc_(z=z, Mh=Mh)
         if hasattr(self, '_get_focc_'):
-            return self._get_focc_(z=z, Mh=Mh)
+            return self._memo_zM('focc', self._get_focc, dict(z=z, Mh=Mh))
 
         func = self._get_function('pop_focc')
         result = func(z=z, Mh=Mh)
@@ -1535,7 +1554,13 @@ class GalaxyCohort(GalaxyAggregate):
             if mass == 'stellar':
 
                 if use_tabs:
-                    fstar = self.tab_fstar[iz,:]
+                    #fstar = self.tab_fstar[iz,:]
+                    fstar = self.tab_fstar[iz,:] if hasattr(self, '_tab_fstar_') \
+                        else self._memo_zM(
+                            'fstar', 
+                            self.get_sfe, 
+                            dict(z=self.halos.tab_z[iz], Mh=self.halos.tab_M)
+                            )
                 else:
                     fstar = self.get_sfe(z=z, Mh=self.halos.tab_M)
 
@@ -1564,7 +1589,12 @@ class GalaxyCohort(GalaxyAggregate):
             # Centrals are relatively easy, just be careful about scatter 
             if self.is_central_pop:
                 if use_tabs:
-                    dndlnm = dndlnm * self.tab_focc[iz,:]
+                    focc = self.tab_focc[iz,:] if hasattr(self, '_tab_focc_') \
+                        else self._memo_zM(
+                            'focc', self.get_focc, 
+                            dict(z=self.halos.tab_z[iz], Mh=self.halos.tab_M)
+                        )
+                    dndlnm = dndlnm * focc
                 else:
                     dndlnm = dndlnm * self.get_focc(z=z, Mh=self.halos.tab_M)
 
@@ -1578,24 +1608,27 @@ class GalaxyCohort(GalaxyAggregate):
                     else:
                         sigma = self.pf['pop_scatter_smhm']
 
-                    mu = np.log(Ms_c)
+                    mu = np.log(Ms_c[ok==1])
 
-                    # This is dn/dln(Mstell)
+                    # This is dn/dln(Mstell). Only build the PDF for halos
+                    # in [Mmin, Mmax] (rows) evaluated at those halos'
+                    # mean stellar masses (columns), since those are the
+                    # only elements used below. Each output column depends
+                    # only on the same column of the PDF, so this is exact.
                     pdf = lognormal(mu[None,:], mu[:,None], sigma)
 
                     # Integrating over PDF, dn/dln(Mstell), so convert
                     # halo abundance to dlog10Mstell first (divide by ln(10)).
                     integrand = (dndlnm[ok==1,None] * np.log(10.)) \
-                        * dlog10mdlog10M[ok==1,None] * pdf[ok==1,:]
-                
-                    # Reminder 7/18: slicing pdf with ok==1 in both axes here
-                    # caused problems...
-                    
-                    # Integrate over halo mass (or <M_stell>) axis
-                    phi_tot = np.trapezoid(integrand, x=np.log(Ms_c[ok==1]), axis=0)
+                        * dlog10mdlog10M[ok==1,None] * pdf
 
-                    return bin_c, np.interp(bin_c, np.log10(Ms_c[ok==1]), 
-                        phi_tot[ok==1], left=tiny_phi, right=tiny_phi)
+                    # Integrate over halo mass (or <M_stell>) axis.
+                    # Note: phi_tot already has length ok.sum(), so it must
+                    # NOT be sliced with [ok==1] again below.
+                    phi_tot = np.trapezoid(integrand, x=mu, axis=0)
+
+                    return bin_c, np.interp(bin_c, np.log10(Ms_c[ok==1]),
+                        phi_tot, left=tiny_phi, right=tiny_phi)
                 else:
                     pdf = 1
                     sigma = 0
@@ -1604,7 +1637,13 @@ class GalaxyCohort(GalaxyAggregate):
             else:
                 if use_tabs:
                     fsurv = self.tab_fsurv[iz,:]
-                    focc  = self.tab_focc[iz,:]
+                    #focc  = self.tab_focc[iz,:]
+                    focc = self.tab_focc[iz,:] if hasattr(self, '_tab_focc_') \
+                        else self._memo_zM(
+                            'focc', self.get_focc, 
+                            dict(z=self.halos.tab_z[iz], Mh=self.halos.tab_M)
+                        )
+
                 else:
                     fsurv = self.get_fsurv(z=z, Mh=self.halos.tab_M)
                     if type(fsurv) in numeric_types:
@@ -1624,11 +1663,13 @@ class GalaxyCohort(GalaxyAggregate):
                         sigma = self.pf['pop_scatter_smhm']
 
                     # Ms_c is really Ms_sat if we're a satellite pop.
-                    mu = np.log(Ms_c)
+                    mu = np.log(Ms_c[ok==1])
 
                     # Log-normal distribution of stellar mass at given
                     # halo mass, need to integrate over.
                     # Arguments are just: x, mu, sigma
+                    # Only rows/columns with ok==1 are used below (see
+                    # note in central branch), so only build those.
                     pdf = lognormal(mu[None,:], mu[:,None], sigma)
                 else:
                     sigma = 0
@@ -1636,25 +1677,20 @@ class GalaxyCohort(GalaxyAggregate):
 
                 # First, get the total number of satellites as a function
                 # of subhalo mass
-                dndlnm_sat = np.zeros_like(self.halos.tab_M)
-                for i, Msat in enumerate(self.halos.tab_M):
+                # Opposite of what we usually do. Integrating over central
+                # halo abundance at fixed subhalo mass, for all subhalo
+                # masses at once. focc and fsurv depend only on the
+                # subhalo mass, so they come outside the integral.
+                # Recall that dndlnm_sub dims are (central mass, sat mass)
+                # Integrating over central HMF, still dn/dlnm here hence
+                # use of `dx`. Leaves dn_sat/dlog10Mstell
+                n_sub = np.trapezoid(dndlnm[ok==1,None]
+                    * self.halos.tab_dndlnm_sub[ok==1,:],
+                    dx=self.halos.dlnm, axis=0)
 
-                    if (Msat < Mmin) or (Msat > Mmax):
-                        continue
-
-                    # Opposite of what we usually do. Integrating over central
-                    # halo abundance at fixed subhalo mass.
-
-                    # focc independent of central galaxy.
-                    # Recall that dndlnm_sub dims are (central mass, sat mass)
-
-                    integrand = dndlnm * focc[i] * fsurv[i] \
-                        * self.halos.tab_dndlnm_sub[:,i]
-
-                    # Integrating over central HMF, still dn/dlnm here hence
-                    # use of `dx`. Leaves dn_sat/dlog10Mstell
-                    dndlnm_sat[i] = np.trapezoid(integrand[ok==1],
-                        dx=self.halos.dlnm)
+                in_range = np.logical_and(self.halos.tab_M >= Mmin,
+                                          self.halos.tab_M <= Mmax)
+                dndlnm_sat = np.where(in_range, focc * fsurv * n_sub, 0.)
 
                 ##
                 # OK, we now know the number of subhalos globally as a
@@ -1663,10 +1699,10 @@ class GalaxyCohort(GalaxyAggregate):
                     # Get integrand as dn/dlog10(Mstell)
                     integrand = (dndlnm_sat * np.log(10)) * dlog10mdlog10M
                     # Integrate over halo mass axis
-                    phi_tot = np.trapezoid(integrand[ok==1,None] * pdf[ok==1,:],
-                        x=np.log(Ms_c[ok==1]), axis=0)
-                    return bin_c, np.interp(bin_c, 
-                        np.log10(Ms_c[ok==1]), phi_tot[ok==1],
+                    phi_tot = np.trapezoid(integrand[ok==1,None] * pdf,
+                        x=mu, axis=0)
+                    return bin_c, np.interp(bin_c,
+                        np.log10(Ms_c[ok==1]), phi_tot,
                         left=tiny_phi, right=tiny_phi)
                 else:
                     #
@@ -1804,7 +1840,11 @@ class GalaxyCohort(GalaxyAggregate):
 
         # SFR, SMHM, fQ
         if use_tabs:
-            focc = self.tab_focc[iz,:]
+            focc = self.tab_focc[iz,:] if hasattr(self, '_tab_focc_') \
+                else self._memo_zM(
+                    'focc', self.get_focc, 
+                    dict(z=self.halos.tab_z[iz], Mh=self.halos.tab_M)
+                )
         else:
             focc = self.get_focc(z=z, Mh=Mh)
 
@@ -1833,20 +1873,17 @@ class GalaxyCohort(GalaxyAggregate):
         ##
         # Pre-compute fraction of halos at given M_h that are in the
         # target stellar mass bin.
-        f_in_bin = np.zeros_like(Mh)
-        for i, _logMs_ in enumerate(logMs):
-            if (log10Mh[i] < log10Mmin) or (log10Mh[i] > log10Mmax):
-                continue
+        # Only halos in [Mmin, Mmax], and skip elements way far away from
+        # the mean relation (they'd contribute ~0 anyway).
+        use = (log10Mh >= log10Mmin) & (log10Mh <= log10Mmax) \
+            & (log10Ms >= (bin[0] - 5 * sigma_m)) \
+            & (log10Ms <= (bin[1] + 5 * sigma_m))
 
-            # Skip elements way far away from mean relation to save time.
-            if (log10Ms[i] < (bin[0] - 5 * sigma_m)) or \
-               (log10Ms[i] > (bin[1] + 5 * sigma_m)):
-               continue
-            
-            # Integral of log-normal PDF in this bin
-            f_in_bin[i] = 0.5 * \
-                (erf((np.log(10**bin[1]) - _logMs_) / sigma_m / root2) \
-               - erf((np.log(10**bin[0]) - _logMs_) / sigma_m / root2))
+        # Integral of log-normal PDF in this bin
+        f_in_bin = np.zeros_like(Mh)
+        f_in_bin[use] = 0.5 * \
+            (erf((np.log(10**bin[1]) - logMs[use]) / sigma_m / root2) \
+           - erf((np.log(10**bin[0]) - logMs[use]) / sigma_m / root2))
                 
         # Next, determine median SFR in this halo mass bin
         sfr_med = sfr * np.exp(0.5 * sigma_sfr**2)
@@ -4771,10 +4808,12 @@ class GalaxyCohort(GalaxyAggregate):
                     # Log-normal distribution of luminosity at given
                     # halo mass, need to integrate over.
                     # Arguments are just: x, mu, sigma
-                    pdf = lognormal(xx[None,:], mu[:,None], sigma)
+                    # Only rows (halos) with _ok==1 contribute to the
+                    # integral, so don't bother building the others.
+                    pdf = lognormal(xx[None,:], mu[_ok==1,None], sigma)
 
                     phi_tot = np.trapezoid(
-                        dndlnL[_ok==1,None] * pdf[_ok==1,:], #* fsel[_ok==1,None], 
+                        dndlnL[_ok==1,None] * pdf, #* fsel[_ok==1,None],
                         x=lnL[_ok==1], axis=0)
                 else:
                     ##
@@ -4885,31 +4924,24 @@ class GalaxyCohort(GalaxyAggregate):
             # for centrals of a given magnitude (at same wavelength or band)
             
             ##
-            # Shape of dndlnm_sub (centrals, satellites)
-            dndm_sub = self.halos.tab_dndlnm_sub[:,:] / self.halos.tab_M
-    
-            ##
             # First, integral over central halo abundance
             if mag_cen is None:
-                # 
-                dndlnL_sat = np.zeros_like(self.halos.tab_M)
-                for i, Msat in enumerate(self.halos.tab_M):
+                # Opposite of what we usually do. Integrating over central
+                # halo abundance at fixed subhalo mass, for all subhalo
+                # masses at once. focc, fsurv, and dM/dlnL depend only on
+                # the subhalo mass, so they come outside the integral, as
+                # does the 1/Msat that converts dn/dlnm_sub -> dn/dm_sub.
+                # Shape of tab_dndlnm_sub is (centrals, satellites).
+                n_sub = np.trapezoid(self.halos.tab_dndlnm[iz,ok==1,None]
+                    * self.halos.tab_dndlnm_sub[ok==1,:],
+                    dx=self.halos.dlnm, axis=0) / self.halos.tab_M
 
-                    if Msat < self.get_Mmin(z=z):
-                        continue
-    
-                    # Opposite of what we usually do. Integrating over central
-                    # halo abunance at fixed subhalo mass.
-    
-                    # focc independent of central galaxy
-                    integrand = self.halos.tab_dndlnm[iz,:] * focc[i] * fsurv[i] \
-                        * dndm_sub[:,i] * dmdlnL[i]#dMh_dlog10L[i]
-                    #dndlog10L = dndlog10L_c * dndm_sub[:,i] * dMh_dlog10L[i] \
-                    #    * focc[i] * fsurv[i]
-    
-                    dndlnL_sat[i] = np.trapezoid(integrand[ok==1], dx=self.halos.dlnm)
+                dndlnL_sat = np.where(self.halos.tab_M >= self.get_Mmin(z=z),
+                    focc * fsurv * dmdlnL * n_sub, 0.)
 
             else:
+                # Shape of dndlnm_sub (centrals, satellites)
+                dndm_sub = self.halos.tab_dndlnm_sub[:,:] / self.halos.tab_M
                 i_cen = mag_cen
                 dndlnL_sat = focc * fsurv * dndm_sub[i_cen] * dmdlnL
 
@@ -4939,14 +4971,16 @@ class GalaxyCohort(GalaxyAggregate):
                     # Log-normal distribution of luminosity at given
                     # halo mass, need to integrate over.
                     # Arguments are just: x, mu, sigma
-                    pdf = lognormal(xx[None,:], mu[:,None], sigma)
-    
+                    # Only rows (halos) with _ok==1 contribute to the
+                    # integral, so don't bother building the others.
+                    pdf = lognormal(xx[None,:], mu[_ok==1,None], sigma)
+
                     ##
                     # OK, we now know the number of subhalos globally as a
                     # function of subhalo mass
-                    
+
                     # Integrate over halo mass axis
-                    phi_tot = np.trapezoid(dndlnL_sat[_ok==1,None] * pdf[_ok==1],
+                    phi_tot = np.trapezoid(dndlnL_sat[_ok==1,None] * pdf,
                         x=np.log(Lh[_ok==1]), axis=0)
     
                     mask = np.logical_not(ok)
@@ -6126,8 +6160,11 @@ class GalaxyCohort(GalaxyAggregate):
 
         """
 
+        #if hasattr(self, '_get_fstar'):
+        #    return self._get_fstar(**kwargs)
+        
         if hasattr(self, '_get_fstar'):
-            return self._get_fstar(**kwargs)
+            return self._memo_zM('fstar', self._get_fstar, kwargs)
 
         if self.pf['pop_sfr_model'] in ['uvlf', 'ham']:
             if type(kwargs['z']) == np.ndarray:

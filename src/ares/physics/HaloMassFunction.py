@@ -880,7 +880,12 @@ class HaloMassFunction(object):
         if include_ps:
             keys.extend(['tab_k_lin', 'tab_ps_lin', 'tab_growth', 'tab_sigma'])
 
-        hist = [self.__getattribute__(key) for key in keys]
+        hist = []
+        for key in keys:
+            arr = self.__getattribute__(key)
+            arr.flags.writeable = False
+            hist.append(arr)
+
         return hist
 
     @property
