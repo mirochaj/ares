@@ -357,6 +357,22 @@ class ParameterFile(dict):
         else:
             for key in kwargs:
                 self[key] = kwargs[key]
+    
+    @classmethod
+    def from_parsed(cls, **kwargs):
+        """
+        Build a ParameterFile from kwargs that are already a complete, parsed
+        single-population parameter set (e.g., dict(pop.pf) + source_* pars),
+        without running _parse.
+
+        For such kwargs (no population ID numbers, no links), _parse reduces to
+        "all defaults, then the user's values", which is all this does.
+        """
+        pf = cls(is_sim_level=False)
+        pf.update(defaults)
+        pf.update(bracketify(**kwargs))
+        pf._kwargs = dict(kwargs)
+        return pf
 
     @property
     def Npops(self):

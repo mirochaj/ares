@@ -960,6 +960,20 @@ class SynthesisModel(SynthesisModelBase):
 
     @cached_property
     def tab_sed(self):
+        adds_nebular = self.pf['source_nebular'] > 1 and \
+            (self.pf['source_nebular_continuum'] or self.pf['source_nebular_lines'])
+
+        # Nothing will modify the SED (no nebular emission, no null_except
+        # windows), so share the raw table rather than copying it twice
+        # (once here, once for _data_raw). When the table comes from
+        # source_sps_data it's a shared, read-only cached array, so any
+        # accidental in-place write fails loudly.
+        if (not adds_nebular) and (self.pf['source_sed_null_except'] is None):
+            self._tab_sed = self.tab_sed_raw
+            self._data_raw = self._tab_sed
+            self._added_nebular_emission = True
+            return self._tab_sed
+        
         # Add nebular emission (duh)
         self._tab_sed = self.tab_sed_raw.copy()
         self._add_nebular_emission(self._tab_sed)

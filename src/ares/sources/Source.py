@@ -42,7 +42,7 @@ _sed_tabs = ['leitherer1999', 'eldridge2009', 'eldridge2017',
 
 class Source(object):
     def __init__(self, grid=None, cosm=None, logN=None, init_tabs=True,
-        **kwargs):
+        preparsed=False, **kwargs):
         """
         Initialize a radiation source object.
 
@@ -55,7 +55,13 @@ class Source(object):
 
         """
 
-        self.pf = ParameterFile(**kwargs)
+        # Population.srcs passes preparsed=True: its kwargs are already a
+        # complete, parsed parameter set, so skip re-parsing.
+        if preparsed:
+            self.pf = ParameterFile.from_parsed(**kwargs)
+        else:
+            self.pf = ParameterFile(**kwargs)
+
         self._cosm_ = cosm
 
         # Create lookup tables for integral quantities

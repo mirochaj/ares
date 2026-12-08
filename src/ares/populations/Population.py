@@ -20,6 +20,7 @@ from ..physics import Cosmology
 from ..util import ParameterFile
 from scipy.integrate import quad
 from ..obs import MagnitudeSystem
+from ..sources.Source import Source
 from functools import cached_property
 from scipy.special import gammaincinv
 from ares.data import read as read_lit
@@ -756,8 +757,15 @@ class Population(object):
         if not hasattr(self, '_srcs'):
             self._srcs = []
             for i, kw in enumerate(self.src_kwargs):
+                # Our own Source classes: kwargs come from this population's
+                # already-parsed parameter file, so skip re-parsing.
+                is_ares_source = isinstance(self._Source, type) \
+                    and issubclass(self._Source, Source)
                 try:
-                    src = self._Source(cosm=self.cosm, **kw)
+                    if is_ares_source:
+                        src = self._Source(cosm=self.cosm, preparsed=True, **kw)
+                    else:
+                        src = self._Source(cosm=self.cosm, **kw)
                 except TypeError:
                     # For litdata
                     src = self._Source
