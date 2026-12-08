@@ -54,6 +54,9 @@ class MagnitudeSystem(object):
         mag_abs = self.get_mags_abs(z, mags)
 
         return 10**(mag_abs / -2.5) * flux_AB * 4. * np.pi * d10**2
+    
+    def get_lum_from_mag_abs(self, M):
+        return 10**(np.asarray(M) / -2.5) * flux_AB * 4. * np.pi * d10**2
 
     def get_mag_abs_from_lum(self, L):
         return -2.5 * np.log10(L / 4. / np.pi / d10**2 / flux_AB)
@@ -61,6 +64,7 @@ class MagnitudeSystem(object):
     def get_mag_app_from_lum(self, z, L):
         mag_abs = self.get_mag_abs_from_lum(L)
         return self.get_mags_app(z, mag_abs)
+    
 
     def get_mags_abs(self, z, mags):
         """

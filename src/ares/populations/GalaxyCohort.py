@@ -755,8 +755,6 @@ class GalaxyCohort(GalaxyAggregate):
         Get occupation fraction.
         """
 
-        #if hasattr(self, '_get_focc_'):
-        #    return self._get_focc_(z=z, Mh=Mh)
         if hasattr(self, '_get_focc_'):
             return self._memo_zM('focc', self._get_focc, dict(z=z, Mh=Mh))
 
@@ -799,6 +797,11 @@ class GalaxyCohort(GalaxyAggregate):
     def get_sfrd(self, z):
         """
         Compute star-formation rate density (SFRD) at redshift `z`.
+
+        .. note :: We could speed this up someday if we only 
+            need the SFRD at a few redshifts by not calling
+            tab_sfrd_total, and re-organizing so we can compute
+            one z at a time if we want.    
         """
 
         if not hasattr(self, '_func_sfrd'):
@@ -1216,13 +1219,10 @@ class GalaxyCohort(GalaxyAggregate):
                 factor = 1.
             else:
                 factor = self.get_ms_offset(**kwargs)
-            #elif self.is_quiescent and self.pf['pop_sfr_below_ms'] is not None:
-            #    # Eventually deprecate this
-            #    factor = 1. / self.pf['pop_sfr_below_ms']
-            #else:
-            #    factor = 1
-        
-            return self._get_sfr(**kwargs) * factor
+
+            sfr = self._memo_zM('sfr', self._get_sfr, dict(z=z, Mh=Mh))
+
+            return sfr * factor
 
         z = kwargs['z']
 
@@ -2116,6 +2116,40 @@ class GalaxyCohort(GalaxyAggregate):
             self._is_uvlf_parametric = self.pf['pop_uvlf'] is not None
         return self._is_uvlf_parametric
 
+    def _get_lf_mags_at_bins(self, z, bins, x=1600., band=None, use_tabs=True,
+        units='Angstroms', window=1, absolute=True, cam=None, filters=None,
+        dlam=20):
+        """
+        LF dn/dM at the requested magnitudes, computed directly (no fine
+        luminosity grid, no interpolation onto `bins`).
+        """
+        bins = np.asarray(bins, dtype=float)
+        bins_abs = bins if absolute else self.get_mags_abs(z, bins)
+
+        # Luminosities at the requested magnitudes, in ascending order
+        # (as _get_lf_lum requires).
+        L = self.magsys.get_lum_from_mag_abs(bins_abs)
+        order = np.argsort(L)
+
+        lum, phi_of_L = self._get_lf_lum(z, larr=L[order], x=x, units=units,
+            units_out='erg/s/hz', band=band, window=window, use_tabs=use_tabs,
+            cam=cam, filters=filters, dlam=dlam)
+
+        # No sources at all: _get_lf_lum returns its own (masked) grid.
+        if np.size(lum) != L.size:
+            return bins, np.zeros_like(bins)
+
+        # dn/dlnL -> dn/dM, exactly: M = -2.5 log10 L + const.
+        phi = np.ma.filled(phi_of_L, 0.) * 0.4 * np.log(10.)
+
+        # Same convention as the old path, which dropped phi <= tiny_phi
+        # before interpolating (so returned exactly 0 there).
+        phi[~(phi > tiny_phi)] = 0.
+
+        out = np.empty_like(phi)
+        out[order] = phi
+        return bins, out
+    
     def _get_lf_mags(self, z, bins=None, x=1600., band=None, use_tabs=True,
         units='Angstroms', window=1, absolute=True, cam=None, filters=None,
         dlam=20, mag_cen=None, selection_criteria=None):
@@ -2124,6 +2158,12 @@ class GalaxyCohort(GalaxyAggregate):
             assert absolute
             func = self._get_function('pop_uvlf')
             return bins, func(z=z, MUV=bins)
+        
+        # Fast path: evaluate the LF directly at the requested magnitudes.
+        if (bins is not None) and (mag_cen is None) and (selection_criteria is None):
+            return self._get_lf_mags_at_bins(z, bins, x=x, band=band,
+                use_tabs=use_tabs, units=units, window=window,
+                absolute=absolute, cam=cam, filters=filters, dlam=dlam)
 
         ##
         # Otherwise, standard approach.
@@ -4742,17 +4782,20 @@ class GalaxyCohort(GalaxyAggregate):
             if self.is_central_pop:
                 dndm = dndm * focc
         else:
-            dndm_func = interp1d(self.halos.tab_z,
-                self.halos.tab_dndm[:,:],
-                axis=0, kind=self.pf['pop_interp_lf'])
+            # The HMF table doesn't depend on galaxy parameters; reuse the
+            # interpolant cached by the caller (e.g., get_cache) if present.
+            if self.pf['halo_mf_interp'] is not None:
+                dndm_func = self.pf['halo_mf_interp']
+            else:
+                dndm_func = interp1d(self.halos.tab_z,
+                    self.halos.tab_dndm[:,:],
+                    axis=0, kind=self.pf['pop_interp_lf'])
 
             dndm = dndm_func(z)
             focc = self.get_focc(z=z, Mh=self.halos.tab_M)
 
             if self.is_central_pop:
                 dndm = dndm * focc
-
-        
 
         # In this case, obscuration means fraction of objects you don't see
         # in the UV.
@@ -4833,7 +4876,7 @@ class GalaxyCohort(GalaxyAggregate):
                 # integration and interpolation, hence the check for 
                 # monotonicity here and the more careful integration-in-pieces
                 # below if non-monotonic behavior is detected.
-                if np.all(dL > 0):
+                if np.all(dL > 0) and (larr is None):
                     # This is the selection function on (maybe) new `Lh` grid 
                     #fsel = self._get_fsel_winterp(z, selection_criteria, Lh, None)[:,1]
 
