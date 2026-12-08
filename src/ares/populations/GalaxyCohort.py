@@ -1220,7 +1220,7 @@ class GalaxyCohort(GalaxyAggregate):
             else:
                 factor = self.get_ms_offset(**kwargs)
 
-            sfr = self._memo_zM('sfr', self._get_sfr, dict(z=z, Mh=Mh))
+            sfr = self._memo_zM('sfr', self._get_sfr, kwargs)
 
             return sfr * factor
 

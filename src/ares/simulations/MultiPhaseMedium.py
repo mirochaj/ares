@@ -10,6 +10,7 @@ Description:
 
 """
 
+import copy
 import numpy as np
 from ..core import Grid
 from types import FunctionType
@@ -96,16 +97,56 @@ class MultiPhaseMedium(object):
                 self._inits = None
 
         return self._inits
+    
+    def _get_zone_kwargs(self, zone):
+        """
+        Parameters for a given zone, with zone prefix (e.g., 'igm_') stripped
+        so the Grid class will know them.
+        """
+        kw = self.pf.copy()
+        for key in _mpm_defs:
+            if key[0:4] != '{!s}_'.format(zone):
+                continue
+
+            grid_key = key.replace('{!s}_'.format(zone), '')
+            if key in self.kwargs:
+                kw[grid_key] = self.kwargs[key]
+            else:
+                kw[grid_key] = _mpm_defs[key]
+
+        return kw
+
+    def _get_zone_grid(self, zone):
+        """
+        Build the Grid for `zone` exactly as GasParcel would, but without
+        any of the chemistry/time-stepping machinery.
+        """
+        if not hasattr(self, '_zone_grids'):
+            self._zone_grids = {}
+
+        if zone not in self._zone_grids:
+            # Initial conditions can modify self.pf and self.kwargs.
+            inits = self.inits
+            kw = self._get_zone_kwargs(zone)
+            pf = copy.copy(self.pf)
+            pf.update(kw)
+
+            grid = Grid(pf=pf, cosm=self.cosm, **kw)
+            grid.set_properties(**pf)
+            grid.create_slab(**pf)
+            grid.set_recombination_rate(zone == 'cgm')
+            self._zone_grids[zone] = grid
+
+        return self._zone_grids[zone]
 
     @property
     def field(self):
         if not hasattr(self, '_field'):
-            if self.pf['include_igm']:
-                self._field = MetaGalacticBackground(pf=self.pf,
-                    grid=self.parcel_igm.grid, **self.kwargs)
-            else:
-                self._field = MetaGalacticBackground(pf=self.pf,
-                    grid=self.parcel_cgm.grid, **self.kwargs)
+            # Only need the grid here, not the full GasParcel (chemistry,
+            # rate coefficients, etc.), so don't force parcel initialization.
+            zone = 'igm' if self.pf['include_igm'] else 'cgm'
+            self._field = MetaGalacticBackground(pf=self.pf,
+                grid=self._get_zone_grid(zone), **self.kwargs)
 
         return self._field
 
@@ -204,26 +245,14 @@ class MultiPhaseMedium(object):
             if not self.pf['include_{!s}'.format(zone)]:
                 continue
 
-            kw = self.pf.copy()
-
-            # Loop over defaults, pull out the ones for this zone
-            for key in _mpm_defs:
-                if key[0:4] != '{!s}_'.format(zone):
-                    continue
-
-                # Have to rename variables so Grid class will know them
-                grid_key = key.replace('{!s}_'.format(zone), '')
-
-                if key in self.kwargs:
-                    kw[grid_key] = self.kwargs[key]
-                else:
-                    kw[grid_key] = _mpm_defs[key]
+            kw = self._get_zone_kwargs(zone)
+            grid = self._get_zone_grid(zone)
 
             if zone == 'igm':
                 self.kw_igm = kw.copy()
 
                 parcel_igm = GasParcel(pf=self.pf,
-                    cosm=self.cosm, **self.kw_igm)
+                    cosm=self.cosm, grid=grid, **self.kw_igm)
                 parcel_igm.grid.set_recombination_rate(False)
 
                 self.gen_igm = parcel_igm.step()
@@ -237,7 +266,7 @@ class MultiPhaseMedium(object):
             else:
                 self.kw_cgm = kw.copy()
                 parcel_cgm = GasParcel(pf=self.pf,
-                    cosm=self.cosm, **self.kw_cgm)
+                    cosm=self.cosm, grid=grid, **self.kw_cgm)
                 parcel_cgm.grid.set_recombination_rate(True)
                 parcel_cgm._set_chemistry()
                 self.gen_cgm = parcel_cgm.step()

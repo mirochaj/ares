@@ -20,7 +20,7 @@ from ..util.ReadData import _sort_history
 from ..util import RestrictTimestep, CheckPoints, ProgressBar, ParameterFile
 
 class GasParcel(object):
-    def __init__(self, pf=None, cosm=None, **kwargs):
+    def __init__(self, pf=None, cosm=None, grid=None, **kwargs):
         """
         Initialize a GasParcel object.
         """
@@ -36,23 +36,13 @@ class GasParcel(object):
             self.pf.update(kwargs)
 
         self._cosm_ = cosm
-        self.grid = Grid(pf=self.pf, cosm=cosm, **kwargs)
-
-        #self.grid = \
-        #Grid(
-        #    grid_cells=self.pf['grid_cells'],
-        #    length_units=self.pf['length_units'],
-        #    start_radius=self.pf['start_radius'],
-        #    approx_Salpha=self.pf['approx_Salpha'],
-        #    logarithmic_grid=self.pf['logarithmic_grid'],
-        #    cosmological_ics=self.pf['cosmological_ics'],
-        #    exotic_heating=self.pf['exotic_heating'],
-        #    exotic_heating_func=self.pf['exotic_heating_func'],
-        #    )
-
-        # Set all properties in one go
-        self.grid.set_properties(**self.pf)
-        self.grid.create_slab(**self.pf)
+        if grid is None:
+            self.grid = Grid(pf=self.pf, cosm=cosm, **kwargs)
+            # Set all properties in one go
+            self.grid.set_properties(**self.pf)
+            self.grid.create_slab(**self.pf)
+        else:
+            self.grid = grid
 
         # Set (optional) additional stuff like radiation field, chemistry, etc.
         self._set_chemistry()
