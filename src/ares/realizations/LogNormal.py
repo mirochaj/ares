@@ -486,14 +486,46 @@ class LogNormal(LightCone): # pragma: no cover
         zpix_e, zpix_c, zpix_Re = \
             self.sim.cosm.get_lightcone_boundaries((zlo, zhi), Lpix)
 
-        # Need to replace z-axis
+        # Need to replace z-axis: linear interpolation in redshift between
+        # the two boxes, done for all LoS slices at once. Same operation
+        # order as scipy's interp1d (slope * (x - x_lo) + y_lo) so results
+        # are unchanged.
+        zpix_c = np.asarray(zpix_c, dtype=float)
+        if np.any(zpix_c < zlo) or np.any(zpix_c > zhi):
+            raise ValueError(f"LoS pixel redshifts outside ({zlo}, {zhi})!")
+        
+        n = zpix_c.size
         new_box = np.zeros_like(box_lo)
-        for i, zz in enumerate(zpix_c):
-            func = interp1d([zlo, zhi],
-                np.array([box_lo[:,:,i], box_hi[:,:,i]]), axis=0)
-            new_box[:,:,i] = func(zz)
+        # Vectorized interpolation -- previous just had slow loop :(
+        slope = (box_hi[:,:,:n] - box_lo[:,:,:n]) / (zhi - zlo)
+        new_box[:,:,:n] = slope * (zpix_c - zlo)[None,None,:] \
+            + box_lo[:,:,:n]
 
         return new_box
+    
+    def _get_voxel_positions(self, ivox, vshape):
+        """
+        Positions of voxel centers given flat (C-order) voxel indices.
+
+        Equivalent to indexing the (dims**3, 3) array built from
+        np.meshgrid(tab_xc, tab_xc, tab_xc, indexing='ij'), but only
+        computes positions for the requested voxels.
+
+        Parameters
+        ----------
+        ivox : int, np.ndarray
+            Flat voxel indices.
+        vshape : tuple
+            Shape of the voxel grid.
+
+        Returns
+        -------
+        Array of shape (3,) if `ivox` is a scalar, otherwise (len(ivox), 3),
+        in Lbox / h [cMpc] units.
+        """
+        xc = self.tab_xc
+        ijk = np.unravel_index(ivox, vshape)
+        return np.stack([xc[ii] for ii in ijk], axis=-1)
 
     def get_box(self, z, seed=None):
         """
@@ -556,13 +588,12 @@ class LogNormal(LightCone): # pragma: no cover
         In Lbox / h [cMpc] units.
         """
 
-        # Get all voxel positions
-        args = [self.tab_xc] * 3
-        X = np.meshgrid(*args, indexing='ij')
-
-        # Make it look like a catalog, (N vox, 3).
-        # Will modify this in subsequent steps.
-        pvox = np.array([x.ravel() for x in X]).T
+        # Voxel grid shape and total number of voxels. Positions of voxels
+        # are computed only for those that host halos (see
+        # `_get_voxel_positions`), rather than building a (dims**3, 3)
+        # array of all voxel positions.
+        vshape = (self.tab_xc.size, ) * 3
+        nvox = int(np.prod(vshape))
 
         # This is sneaky don't worry about it
         if bias_model is not None:
@@ -585,10 +616,15 @@ class LogNormal(LightCone): # pragma: no cover
             # Actual number after Poisson draw
             np.random.seed(seed)
             n_act = np.random.poisson(n_exp)
+            del n_exp
 
-            # Repeat position of each voxel N times, one for each halo that
-            # lives there.
-            pos = pvox.repeat(n_act.ravel(), axis=0)
+            # Repeat position of each occupied voxel N times, one for each
+            # halo that lives there. Only occupied voxels are indexed, so
+            # we avoid allocating a (dims**3,) index array.
+            n_flat = n_act.ravel()
+            iocc = np.flatnonzero(n_flat)
+            ivox = np.repeat(iocc, n_flat[iocc])
+            pos = self._get_voxel_positions(ivox, vshape)
 
         # In this case, we're increasing the probability that halos are drawn
         # from overdensities in a potentially halo mass dependent way.
@@ -599,7 +635,10 @@ class LogNormal(LightCone): # pragma: no cover
 
             n_act = m.size
 
-            ivox = np.arange(pvox.shape[0])
+            # np.random.choice(nvox, ...) draws the same flat voxel indices
+            # as np.random.choice(np.arange(nvox), ...), without allocating
+            # the index array.
+            ivox = nvox
             delta_flat = delta_x.ravel()
 
             # Right now, alpha(m) = p0 * (m / 1e12)**p1
@@ -671,7 +710,7 @@ class LogNormal(LightCone): # pragma: no cover
                     i = np.random.choice(ivox, p=P_of_rho,
                         replace=self.bias_replacement)
 
-                    pos[h] = pvox[i]
+                    pos[h] = self._get_voxel_positions(i, vshape)
 
                     if h % 100 == 0:
                         pbar.update(h)
@@ -697,7 +736,7 @@ class LogNormal(LightCone): # pragma: no cover
                 i = np.random.choice(ivox, p=P_of_rho,
                     replace=self.bias_replacement, size=m.size)
 
-                pos = pvox[i,:]
+                pos = self._get_voxel_positions(i, vshape)
 
 
         ##
