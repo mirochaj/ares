@@ -14,6 +14,7 @@ import gc
 import numpy as np
 from ..util import ProgressBar
 from .LightCone import LightCone
+from collections import OrderedDict
 from ..util.Misc import get_pop_info
 from functools import cached_property
 from scipy.interpolate import interp1d
@@ -51,7 +52,7 @@ class LogNormal(LightCone): # pragma: no cover
         randomise_in_cell=True, base_dir='ares_mock', mem_concious=0,
         distribute_sats_spatially=True, profile_info=None,
         dz_max=0.01, lightcone_max_evol=np.inf, lightcone_corr=True, 
-        logmmin_sats=10, **kwargs):
+        logmmin_sats=10, cache_max_gb=2., **kwargs):
         """
         Initialize a galaxy population from log-normal density fields generated
         from the matter power spectrum.
@@ -68,6 +69,12 @@ class LogNormal(LightCone): # pragma: no cover
         dz_max : float
             Will sub-sample along the line of sight direction in `dz_max` sized
             redshift increments, e.g., when computing fluxes from sources.
+        cache_max_gb : float
+            Memory budget [GB] for in-memory caches of density fields, halo
+            draws, and halo catalogs, which are re-used across populations,
+            channels, and calls to generate_cats / generate_maps. Least
+            recently used entries are evicted first. Set to 0 to disable.
+            Forced to 0 if `mem_concious` is True.
         kwargs : dictionary
             Set of parameters that defines an ares.simulations.Simulation.
 
@@ -109,6 +116,9 @@ class LogNormal(LightCone): # pragma: no cover
         self.model_name = model_name
 
         self.mem_concious = mem_concious
+        self.cache_max_gb = 0. if mem_concious else cache_max_gb
+        self._cache_lru = OrderedDict()
+        self._cache_nbytes = 0
 
         if self.bias_model > 0:
             assert self.bias_params is not None, \
@@ -131,6 +141,67 @@ class LogNormal(LightCone): # pragma: no cover
         # Initialize caches here to avoid repeated hasattr calls
         self._cache_subhalo_cdf_ = {}
         self._cache_mgtm_ = {}
+
+    ##
+    # Simple LRU cache with a memory budget, shared by the density field,
+    # halo draw, and halo catalog caches below. Cached arrays are made
+    # read-only so that accidental in-place edits downstream raise errors
+    # rather than silently corrupting the cache.
+    @staticmethod
+    def _nbytes(val):
+        if isinstance(val, np.ndarray):
+            return val.nbytes
+        if isinstance(val, (tuple, list)):
+            return sum(LogNormal._nbytes(v) for v in val)
+        return 0
+
+    @staticmethod
+    def _freeze(val):
+        if isinstance(val, np.ndarray):
+            val.setflags(write=False)
+        elif isinstance(val, (tuple, list)):
+            for v in val:
+                LogNormal._freeze(v)
+        return val
+
+    @property
+    def _master_seeds(self):
+        return (self.seed_rho, self.seed_halo_pos, self.seed_halo_occ,
+            self.seed_halo_mass, self.seed_sats)
+
+    def _can_cache_halos(self, occ=False, sats=False):
+        # Unseeded runs draw new per-layer seeds on every call, so
+        # nothing would be re-used (and re-use would change behavior).
+        # Only check the seeds the cached quantity depends on.
+        seeds = [self.seed_rho, self.seed_halo_pos, self.seed_halo_mass]
+        if occ:
+            seeds.append(self.seed_halo_occ)
+        if sats:
+            seeds.append(self.seed_sats)
+        return all(s is not None for s in seeds)
+    def _cache_get(self, key):
+        if key not in self._cache_lru:
+            return None
+        self._cache_lru.move_to_end(key)
+        return self._cache_lru[key]
+
+    def _cache_put(self, key, val):
+        nb = self._nbytes(val)
+        limit = self.cache_max_gb * 1e9
+        if (limit <= 0) or (nb > limit):
+            return val
+        self._cache_lru[key] = self._freeze(val)
+        self._cache_nbytes += nb
+        while self._cache_nbytes > limit:
+            _, old = self._cache_lru.popitem(last=False)
+            self._cache_nbytes -= self._nbytes(old)
+        return val
+
+    def clear_cache(self):
+        """Drop all cached density fields, halo draws, and catalogs."""
+        self._cache_lru = OrderedDict()
+        self._cache_nbytes = 0
+        gc.collect()
 
     def get_fov_from_L(self, z, Lbox):
         """
@@ -365,6 +436,20 @@ class LogNormal(LightCone): # pragma: no cover
             ss, rng = ssrng
             seed = int(ss.generate_state(1)[0])
 
+        # Only deterministic (seeded) fields can be re-used.
+        if seed is None:
+            return self._make_density_field(z, seed)
+
+        key = ('delta_x', float(z), seed)
+        rho = self._cache_get(key)
+        if rho is None:
+            rho = self._cache_put(key, self._make_density_field(z, seed))
+        return rho
+
+    def _make_density_field(self, z, seed):
+        """
+        Generate the density field for `get_density_field` (no caching).
+        """
         if not self.lightcone_corr:
             return self.get_box(z=z, seed=seed).delta_x()
 
@@ -864,9 +949,8 @@ class LogNormal(LightCone): # pragma: no cover
         """
         Get a halo catalog in (RA, DEC, redshift) coordinates.
 
-        .. note :: This is essentially a wrapper around `_get_catalog_from_coeval`,
-            i.e., we're just figuring out how many layers are needed along the
-            line of sight and re-generating the relevant cubes.
+        .. note :: This is a cached wrapper around `_make_catalog_halos` 
+            (see there for details).
 
         Parameters
         ----------
@@ -884,6 +968,45 @@ class LogNormal(LightCone): # pragma: no cover
         -------
         A tuple containing (ra, dec, redshift, halo mass).
 
+        """
+
+        if not self._can_cache_halos(occ=True, sats=satellites):
+            return self._make_catalog_halos(zlim=zlim, logmlim=logmlim,
+                popid=popid, verbose=verbose, satellites=satellites,
+                logmmin_sats=logmmin_sats, layer_id=layer_id)
+
+        _zlim = self.zlim if zlim is None else zlim
+        if isinstance(layer_id, (int, np.integer)):
+            layer_id = (layer_id, )
+
+        # Random seeds depend on the mass chunk index, which depends on
+        # the mass layers of the current run, so include those too.
+        _lm_run = getattr(self, '_logmlim_run', None)
+        key = ('catalog', tuple(float(v) for v in _zlim),
+            tuple(float(v) for v in logmlim), str(popid), bool(satellites),
+            float(logmmin_sats),
+            None if layer_id is None else tuple(int(v) for v in layer_id),
+            None if _lm_run is None else tuple(float(v) for v in _lm_run),
+            getattr(self, '_dlogm_run', None),
+            self.distribute_sats_spatially, self._master_seeds)
+
+        cat = self._cache_get(key)
+        if cat is None:
+            cat = self._cache_put(key, self._make_catalog_halos(zlim=zlim,
+                logmlim=logmlim, popid=popid, verbose=verbose,
+                satellites=satellites, logmmin_sats=logmmin_sats,
+                layer_id=layer_id))
+
+        return tuple(None if v is None else v.copy() for v in cat)
+
+    def _make_catalog_halos(self, zlim=None, logmlim=(11,15), popid=0,
+        verbose=True, satellites=False, logmmin_sats=10, layer_id=None):
+        """
+        Get a halo catalog in (RA, DEC, redshift) coordinates.
+
+        .. note :: This is essentially a wrapper around `_get_catalog_from_coeval`,
+             i.e., we're just figuring out how many layers are needed along the
+             line of sight and re-generating the relevant cubes.
         """
 
         # ARES ID, parent ID [if applicable], ID str (user supplied; just -> str)
@@ -1431,15 +1554,60 @@ class LogNormal(LightCone): # pragma: no cover
         if zsub is None:
             zsub = z
 
-        mmin = 10**logmlim[0]
-        mmax = 10**logmlim[1]
-        #lnmlim = tuple(np.log([mmin, mmax]))
-        #dlogm = np.diff(logmlim)
-        #dlnm = np.diff(lnmlim)
-
         # Unpack popid more [as of March 2025]
         # (id number in ARES, parent ID number [if satellite], name as str)
         pid, pid_par, pid_str = get_pop_info(popid)
+
+        ##
+        # The draw before the occupation fraction cut depends only on the
+        # layer and its seeds, not on `popid` or the channel, so re-use it
+        # across populations, channels, and generate_cats/generate_maps.
+        key = ('halos', float(z),
+            None if ze is None else tuple(float(v) for v in ze),
+            float(zsub), tuple(float(v) for v in logmlim),
+            seed_mass, seed_rho, seed_pos,
+            self.bias_model, self.randomise_in_cell)
+
+        can_cache = self._can_cache_halos()
+        halos = self._cache_get(key) if can_cache else None
+        if halos is None:
+            halos = self._draw_halo_population(z, ze, zsub, logmlim,
+                seed_mass=seed_mass, seed_rho=seed_rho, seed_pos=seed_pos)
+            if can_cache:
+                self._cache_put(key, halos)
+        _x, _y, _z, mass = halos
+
+        if _x is None:
+            return None, None, None, None
+
+        ##
+        # Apply occupation fraction cut
+        if apply_focc:
+            # Notice: always use parent ID here! If we used popid
+            # we'd get the satellite occupation, which can be
+            # different than centrals! The satellite occupation is
+            # handled in get_catalog_subhalos
+            _x, _y, _z, mass = self._filter_by_focc((_x, _y, _z, mass),
+                z, seed_occ, pid_par)
+
+        ##
+        # Sort by mass? Otherwise will essentially be in order of pixels as
+        # determined by np.ravel. That's what we're going with.
+        return _x, _y, _z, mass        
+    
+    def _draw_halo_population(self, z, ze, zsub, logmlim, seed_mass=None,
+        seed_rho=None, seed_pos=None):
+        """
+        Draw halo positions and masses for `get_halo_population`, before
+        the occupation fraction cut (no caching).
+
+        Returns
+        -------
+        Tuple containing (x, y, z, mass), or four Nones if no halos.
+        """
+
+        mmin = 10**logmlim[0]
+        mmax = 10**logmlim[1]
 
         rho = self.get_density_field(z=z, seed=seed_rho)
 
@@ -1521,17 +1689,4 @@ class LogNormal(LightCone): # pragma: no cover
         if np.any(mass < mmin):
             raise ValueError(f"{np.sum(mass < mmin)}/{mass.size} masses < mmin! {mass} {mmin:.3e}")
 
-        ##
-        # Apply occupation fraction cut
-        if apply_focc:
-            # Notice: always use parent ID here! If we used popid
-            # we'd get the satellite occupation, which can be
-            # different than centrals! The satellite occupation is 
-            # handled in get_catalog_subhalos
-            _x, _y, _z, mass = self._filter_by_focc((_x, _y, _z, mass),
-                z, seed_occ, pid_par)
-
-        ##
-        # Sort by mass? Otherwise will essentially be in order of pixels as
-        # determined by np.ravel. That's what we're going with.
         return _x, _y, _z, mass
