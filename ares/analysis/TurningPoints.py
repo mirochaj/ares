@@ -12,7 +12,6 @@ Description:
 
 import numpy as np
 from ..util import ParameterFile
-from scipy.misc import derivative
 from scipy.optimize import minimize
 from ..physics.Constants import nu_0_mhz
 from ..util.Math import central_difference
@@ -203,10 +202,32 @@ class TurningPoints(object):
 
                 else:
                     # Compute curvature at turning point (mK**2 / MHz**2)
+                    # Compute curvature at turning point (mK**2 / MHz**2)
+                    ## Outdated code:
+                    # nuTP = nu_0_mhz / (1. + zTP)
+                    #                     d2 = float(derivative(lambda zz: splev(zz, Bspl_fit1),
+                    #                         x0=float(zTP), n=2, dx=1e-4, order=5) * nu_0_mhz**2 / nuTP**4)
+                    ## Updated code Nov 11th 2026 to reflect changes in scipy 1.12.0
                     nuTP = nu_0_mhz / (1. + zTP)
-                    d2 = float(derivative(lambda zz: splev(zz, Bspl_fit1),
-                        x0=float(zTP), n=2, dx=1e-4, order=5) * nu_0_mhz**2 / nuTP**4)
 
+                    # Five-point central finite difference for the second derivative
+                    dx = 1e-4
+                    z0 = float(zTP)
+
+                    f_m2 = splev(z0 - 2 * dx, Bspl_fit1)
+                    f_m1 = splev(z0 - dx, Bspl_fit1)
+                    f_0  = splev(z0, Bspl_fit1)
+                    f_p1 = splev(z0 + dx, Bspl_fit1)
+                    f_p2 = splev(z0 + 2 * dx, Bspl_fit1)
+
+                    second_derivative = (
+                        -f_p2 + 16 * f_p1 - 30 * f_0 + 16 * f_m1 - f_m2
+                    ) / (12 * dx**2)
+
+                    d2 = float(
+                        second_derivative * nu_0_mhz**2 / nuTP**4
+                    )
+                    #### end of updated code
                     self.turning_points[TP] = (zTP, TTP, d2)
 
                     break

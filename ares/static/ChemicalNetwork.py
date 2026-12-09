@@ -13,7 +13,6 @@ Description: ChemicalNetwork object just needs to have methods called
 
 import copy, sys
 import numpy as np
-from scipy.misc import derivative
 from ..util.Warnings import solver_error
 from ..physics.RateCoefficients import RateCoefficients
 from ..physics.Constants import k_B, sigma_T, m_e, c, s_per_myr, erg_per_ev, h
@@ -639,8 +638,22 @@ class ChemicalNetwork(object):
 
         # Add in any parametric modifications?
         if self.exotic_heating:
-            J[-1,-1] += derivative(self.grid._exotic_func(z=z) * to_temp, z,
-                dx=0.05)
+            ## Updated code Nov 11th 2026 to reflect changes in scipy 1.12.0
+            ## WARNING: The original expression passed an evaluated value to
+            ## scipy.misc.derivative instead of a callable. The intended
+            ## Jacobian derivative (with respect to temperature vs. redshift)
+            ## is not verified. This replacement is provisional.
+            # Original code:
+            # J[-1,-1] += derivative(self.grid._exotic_func(z=z) * to_temp, z,
+            #     dx=0.05)
+            print("WARNING [ARES ChemicalNetwork.Jacobian]: Unverified exotic "
+                  "heating derivative used; check physical Jacobian.")
+            dx = 0.05
+            d_exotic_dz = (
+                self.grid._exotic_func(z=z + dx)
+                - self.grid._exotic_func(z=z - dx)
+            ) / (2.0 * dx)
+            J[-1,-1] += d_exotic_dz * to_temp
 
         return J
 

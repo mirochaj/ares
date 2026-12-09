@@ -23,7 +23,8 @@ from ..util.Warnings import no_tau_table
 from ..physics import Hydrogen, Cosmology
 from ..populations.Composite import CompositePopulation
 from ..populations.GalaxyAggregate import GalaxyAggregate
-from scipy.integrate import quad, romberg, romb, trapz, simps
+# changed trapz to trapezoid (update)
+from scipy.integrate import quad, romb, trapezoid, simpson
 from ..physics.Constants import ev_per_hz, erg_per_ev, c, E_LyA, E_LL, dnu, h_p
 #from ..util.ReadData import flatten_energies, flatten_flux, split_flux, \
 #    flatten_emissivities
@@ -717,25 +718,33 @@ class UniformBackground(object):
         """
         if kwargs['zone'] in ['igm', 'both']:
 
+            ## Updated code Nov 20th 2026 to reflect changes in numpy 2.x
+            ion_rate = self.volume.IonizationRateIGM(
+                z, species=j, popid=i, band=k, **kwargs
+            )
 
-            self.k_ion[i,0,j] += \
-                self.volume.IonizationRateIGM(z, species=j, popid=i,
-                band=k, **kwargs)
-            self.k_heat[i,0,j] += \
-                self.volume.HeatingRate(z, species=j, popid=i,
-                band=k, **kwargs)
+            self.k_ion[i,0,j] += np.asarray(ion_rate).item()
+            ## Updated code Nov 20th 2026 to reflect changes in numpy 2.x
+            heat_rate = self.volume.HeatingRate(
+                z, species=j, popid=i, band=k, **kwargs
+            )
+
+            self.k_heat[i,0,j] += np.asarray(heat_rate).item()
 
             for h, donor in enumerate(self.grid.absorbers):
-                self.k_ion2[i,0,j,h] += \
-                    self.volume.SecondaryIonizationRateIGM(z,
-                    species=j, donor=h, popid=i, band=k, **kwargs)
+                ## Updated code Nov 20th 2026 to reflect changes in numpy 2.x
+                secondary_rate = self.volume.SecondaryIonizationRateIGM(
+                    z, species=j, donor=h, popid=i, band=k, **kwargs
+                )
+                self.k_ion2[i,0,j,h] += np.asarray(secondary_rate).item()
 
         elif kwargs['zone'] in ['cgm', 'both']:
 
             Gamma = self.volume.IonizationRateCGM(z, species=j, popid=i,
                 band=k, **kwargs)
 
-            self.k_ion[i,0,j] += Gamma
+            ## Updated code Nov 20th 2026 to reflect changes in numpy 2.x
+            self.k_ion[i,0,j] += np.asarray(Gamma).item()
 
     def LymanWernerFlux(self, z, E=None, popid=0, **kwargs):
         """
@@ -973,7 +982,7 @@ class UniformBackground(object):
         # Special case: delta function SED! Can't normalize a-priori without
         # knowing binning, so we do it here.
         if pop.src.is_delta:
-            # This is a little weird. Trapezoidal integration doesn't make
+            # This is a little weird. trapzal integration doesn't make
             # sense for a delta function, but it's what happens later, so
             # insert a factor of a half now so we recover all the flux we
             # should.

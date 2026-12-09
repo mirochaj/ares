@@ -12,7 +12,6 @@ Fukugita & Kawasaki (1994). Would be nice to include rates from other sources.
 """
 
 import numpy as np
-from scipy.misc import derivative
 from ..util.Math import interp1d
 from ..util.Math import central_difference
 
@@ -71,7 +70,11 @@ class RateCoefficients(object):
         if not hasattr(self, '_dCollisionalIonizationRate_'):
             self._dCollisionalIonizationRate_ = {}
             for i, absorber in enumerate(self.grid.absorbers):
-                tmp = derivative(lambda T: self.CollisionalIonizationRate(i, T), self.Tarr)
+                ## Updated code Nov 11th 2026 to reflect changes in scipy 1.12.0
+                tmp = (
+                    self.CollisionalIonizationRate(i, (self.Tarr + 1.0))
+                    - self.CollisionalIonizationRate(i, (self.Tarr - 1.0))
+                ) / 2.0
                 self._dCollisionalIonizationRate_[i] = interp1d(self.Tarr, tmp, 
                     kind=self.interp_rc)
             
@@ -132,7 +135,11 @@ class RateCoefficients(object):
         if not hasattr(self, '_dRadiativeRecombinationRate_'):
             self._dRadiativeRecombinationRate_ = {}
             for i, absorber in enumerate(self.grid.absorbers):
-                tmp = derivative(lambda T: self.RadiativeRecombinationRate(i, T), self.Tarr)
+                ## Updated code Nov 11th 2026 to reflect changes in scipy 1.12.0
+                tmp = (
+                    self.RadiativeRecombinationRate(i, (self.Tarr + 1.0))
+                    - self.RadiativeRecombinationRate(i, (self.Tarr - 1.0))
+                ) / 2.0
                                 
                 self._dRadiativeRecombinationRate_[i] = interp1d(self.Tarr, tmp, 
                     kind=self.interp_rc)
@@ -161,7 +168,11 @@ class RateCoefficients(object):
     def _dDielectricRecombinationRate(self):
         if not hasattr(self, '_dDielectricRecombinationRate_'):
             self._dDielectricRecombinationRate_ = {}
-            tmp = derivative(lambda T: self.DielectricRecombinationRate(T), self.Tarr)
+            ## Updated code Nov 11th 2026 to reflect changes in scipy 1.12.0
+            tmp = (
+                self.DielectricRecombinationRate((self.Tarr + 1.0))
+                - self.DielectricRecombinationRate((self.Tarr - 1.0))
+            ) / 2.0
             self._dDielectricRecombinationRate_ = interp1d(self.Tarr, tmp, 
                 kind=self.interp_rc)
     
@@ -197,7 +208,11 @@ class RateCoefficients(object):
         if not hasattr(self, '_dCollisionalIonizationCoolingRate_'):
             self._dCollisionalIonizationCoolingRate_ = {}
             for i, absorber in enumerate(self.grid.absorbers):
-                tmp = derivative(lambda T: self.CollisionalExcitationCoolingRate(i, T), self.Tarr)
+                ## Updated code Nov 11th 2026 to reflect changes in scipy 1.12.0
+                tmp = (
+                    self.CollisionalExcitationCoolingRate(i, (self.Tarr + 1.0))
+                    - self.CollisionalExcitationCoolingRate(i, (self.Tarr - 1.0))
+                ) / 2.0
                 self._dCollisionalIonizationCoolingRate_[i] = interp1d(self.Tarr, tmp, 
                     kind=self.interp_rc)
     
@@ -233,7 +248,11 @@ class RateCoefficients(object):
         if not hasattr(self, '_dCollisionalExcitationCoolingRate_'):
             self._dCollisionalExcitationCoolingRate_ = {}
             for i, absorber in enumerate(self.grid.absorbers):
-                tmp = derivative(lambda T: self.CollisionalExcitationCoolingRate(i, T), self.Tarr)
+                ## Updated code Nov 11th 2026 to reflect changes in scipy 1.12.0
+                tmp = (
+                    self.CollisionalExcitationCoolingRate(i, (self.Tarr + 1.0))
+                    - self.CollisionalExcitationCoolingRate(i, (self.Tarr - 1.0))
+                ) / 2.0
                 self._dCollisionalExcitationCoolingRate_[i] = interp1d(self.Tarr, tmp, 
                     kind=self.interp_rc)
     
@@ -272,7 +291,11 @@ class RateCoefficients(object):
         if not hasattr(self, '_dRecombinationCoolingRate_'):
             self._dRecombinationCoolingRate_ = {}
             for i, absorber in enumerate(self.grid.absorbers):
-                tmp = derivative(lambda T: self.RecombinationCoolingRate(i, T), self.Tarr)
+                ## Updated code Nov 11th 2026 to reflect changes in scipy 1.12.0
+                tmp = (
+                    self.RecombinationCoolingRate(i, (self.Tarr + 1.0))
+                    - self.RecombinationCoolingRate(i, (self.Tarr - 1.0))
+                ) / 2.0
                 self._dRecombinationCoolingRate_[i] = interp1d(self.Tarr, tmp, 
                     kind=self.interp_rc)
     
@@ -300,7 +323,11 @@ class RateCoefficients(object):
     @property 
     def _dDielectricRecombinationCoolingRate(self):
         if not hasattr(self, '_dDielectricRecombinationCoolingRate_'):
-            tmp = derivative(lambda T: self.DielectricRecombinationCoolingRate(T), self.Tarr)
+            ## Updated code Nov 11th 2026 to reflect changes in scipy 1.12.0
+            tmp = (
+                self.DielectricRecombinationCoolingRate((self.Tarr + 1.0))
+                - self.DielectricRecombinationCoolingRate((self.Tarr - 1.0))
+            ) / 2.0
             self._dDielectricRecombinationCoolingRate_ = interp1d(self.Tarr, tmp, 
                 kind=self.interp_rc)
     

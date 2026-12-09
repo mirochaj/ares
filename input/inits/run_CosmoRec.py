@@ -14,7 +14,7 @@ import numpy as np
 import ares, sys, os, re
 
 try:
-    to_CR = sys.argv[1]
+    to_CR = "/home/dbarker7752/CosmoRec.v2.0.3b/"
 except IndexError:
     print("Supply path to CosmoRec executable via command-line!")
     sys.exit(1)
@@ -116,8 +116,8 @@ new_data = \
 }
 
 
-fn_out = '{}/input/inits/inits_{}.txt'.format(cosm.path_ARES, 
-    post, cosm.get_prefix())
+fn_out = '{}/input/inits/inits_{}.txt'.format("/home/dbarker7752/ares/", 
+    "test1", cosm.get_prefix())
 
 np.savetxt(fn_out, data[-1::-1,0:3], header='z; xe; Te')
 print("Wrote {}".format(fn_out))

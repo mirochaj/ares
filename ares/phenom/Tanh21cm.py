@@ -13,7 +13,6 @@ Description:
 import time
 import numpy as np
 from ..util import ParameterFile
-from scipy.misc import derivative
 from ..physics import Hydrogen, Cosmology
 from ..physics.Constants import k_B, J21_num, nu_0_mhz
 from ..physics.RateCoefficients import RateCoefficients
@@ -51,9 +50,16 @@ class Tanh21cm(object):
         # Create instance of Hydrogen class
         self.hydr = Hydrogen(cosm=self.cosm, **kwargs)
 
+    ## Outdated Code:
+    # def dTgas_dz(self, z):
+    # return derivative(self.cosm.Tgas, x0=z)
+    ## Updated code Nov 11th 2026 to reflect changes in scipy 1.12.0
     def dTgas_dz(self, z):
-        return derivative(self.cosm.Tgas, x0=z)
-
+        return (
+            self.cosm.Tgas(z + 1.0)
+            - self.cosm.Tgas(z - 1.0)
+        ) / 2.0
+    ## end code update
     def electron_density(self, z):
         return np.interp(z, self.cosm.thermal_history['z'],
             self.cosm.thermal_history['xe']) * self.cosm.nH(z)
