@@ -750,6 +750,8 @@ def PopulationParameters():
 
     "pop_guide_pop": None,
     "pop_thin_hist": False,
+
+    # Note: ARES convention is that all scatter is natural log, not dex.
     "pop_scatter_mar": 0.0,
     "pop_scatter_mar_seed": None,
     "pop_scatter_sfr": 0.0,

@@ -286,8 +286,7 @@ class GalaxyCohort(GalaxyAggregate):
         if self.is_user_smhm:
 
             smhm = self.get_smhm(z=z, Mh=Mh)
-            smhm[Mh < self.get_Mmin(z)] = 0
-            smhm[Mh > self.get_Mmax(z)] = 0
+            smhm = np.where((Mh >= self.get_Mmin(z)) & (Mh <= self.get_Mmax(z)), smhm, 0.)
             Ms = smhm * Mh
 
             if self.pf['pop_mzr'] is not None:
@@ -834,12 +833,11 @@ class GalaxyCohort(GalaxyAggregate):
         if mass_return not in self._func_smd:
             if self.is_quiescent:
                 assert self.pf['pop_sfr_model'] == 'smhm-func'
-
+                Mh = self.halos.tab_M
                 self._tab_smd = np.zeros_like(self.halos.tab_z)
                 for i, _z in enumerate(self.halos.tab_z):
-                    smhm = self.get_smhm(z=_z, Mh=self.halos.tab_M)
-                    smhm[self.halos.tab_M < self.get_Mmin(_z)] = 0
-                    smhm[self.halos.tab_M > self.get_Mmax(_z)] = 0
+                    smhm = self.get_smhm(z=_z, Mh=Mh)
+                    smhm = np.where((Mh >= self.get_Mmin(_z)) & (Mh <= self.get_Mmax(_z)), smhm, 0.)
 
                     if self.is_central_pop:
                         integ = smhm * self.halos.tab_M \
@@ -1368,7 +1366,11 @@ class GalaxyCohort(GalaxyAggregate):
 
             ##
             # Handle case with scatter separately.
-            if self.pf['pop_scatter_sfh'] == self.pf['pop_scatter_sfr'] == 0:
+            if self.pf['pop_scatter_sfr'] == 0:
+                # Satellites: get_lum_sat_tot (total_sat=True) already applies
+                # exp(sigma^2/2) per subhalo via get_lum_eff; don't apply it twice.
+                boost = 1. if self.is_satellite_pop \
+                    else np.exp(0.5 * self.pf['pop_scatter_sfh']**2)
                 L1 = self.get_lum(z1, x=x, band=band, units=units,
                     units_out=units_out, total_sat=True)
                 L2 = self.get_lum(z2, x=x, band=band, units=units,
@@ -1391,8 +1393,8 @@ class GalaxyCohort(GalaxyAggregate):
                 integ1 = L1 * self.halos.tab_dndlnm[iz,:] * fo1
                 integ2 = L2 * self.halos.tab_dndlnm[iz+1,:] * fo2
 
-                rhoL1 = np.trapezoid(integ1[ok1==1], dx=self.halos.dlnm)
-                rhoL2 = np.trapezoid(integ2[ok2==1], dx=self.halos.dlnm)
+                rhoL1 = boost * np.trapezoid(integ1[ok1==1], dx=self.halos.dlnm)
+                rhoL2 = boost * np.trapezoid(integ2[ok2==1], dx=self.halos.dlnm)
 
             else:
                 assert units_out.lower().startswith('erg/s/hz'), \
@@ -1610,25 +1612,25 @@ class GalaxyCohort(GalaxyAggregate):
 
                     mu = np.log(Ms_c[ok==1])
 
-                    # This is dn/dln(Mstell). Only build the PDF for halos
-                    # in [Mmin, Mmax] (rows) evaluated at those halos'
-                    # mean stellar masses (columns), since those are the
-                    # only elements used below. Each output column depends
-                    # only on the same column of the PDF, so this is exact.
-                    pdf = lognormal(mu[None,:], mu[:,None], sigma)
-
-                    # Integrating over PDF, dn/dln(Mstell), so convert
-                    # halo abundance to dlog10Mstell first (divide by ln(10)).
+                    # This is dn/dln(Mstell): rows are halos in [Mmin, Mmax]
+                    # (mean ln stellar mass mu), columns are the requested
+                    # stellar masses, so no interpolation is needed after.
+                    pdf = lognormal(bin_c[None,:] * np.log(10.), mu[:,None],
+                        sigma)
+                    
+                    # The PDF is per ln(Mstell); multiply by ln(10) so the
+                    # result is dn/dlog10(Mstell).
                     integrand = (dndlnm[ok==1,None] * np.log(10.)) \
                         * dlog10mdlog10M[ok==1,None] * pdf
-
-                    # Integrate over halo mass (or <M_stell>) axis.
-                    # Note: phi_tot already has length ok.sum(), so it must
-                    # NOT be sliced with [ok==1] again below.
+                    
+                    # Integrate over halo mass (or <M_stell>) axis; phi_tot
+                    # is already evaluated at bin_c.
                     phi_tot = np.trapezoid(integrand, x=mu, axis=0)
 
-                    return bin_c, np.interp(bin_c, np.log10(Ms_c[ok==1]),
-                        phi_tot, left=tiny_phi, right=tiny_phi)
+                    # Only guard against underflow to exactly 0 (which
+                    # would make log10(phi) = -inf downstream).
+                    return bin_c, np.where(phi_tot > 0, phi_tot, tiny_phi)
+                    
                 else:
                     pdf = 1
                     sigma = 0
@@ -1664,13 +1666,11 @@ class GalaxyCohort(GalaxyAggregate):
 
                     # Ms_c is really Ms_sat if we're a satellite pop.
                     mu = np.log(Ms_c[ok==1])
-
-                    # Log-normal distribution of stellar mass at given
-                    # halo mass, need to integrate over.
-                    # Arguments are just: x, mu, sigma
-                    # Only rows/columns with ok==1 are used below (see
-                    # note in central branch), so only build those.
-                    pdf = lognormal(mu[None,:], mu[:,None], sigma)
+                    
+                    # Rows: subhalos in [Mmin, Mmax]; columns: requested
+                    # stellar masses (see note in central branch).
+                    pdf = lognormal(bin_c[None,:] * np.log(10.), mu[:,None],
+                        sigma)
                 else:
                     sigma = 0
                     pdf = 1.
@@ -1701,9 +1701,7 @@ class GalaxyCohort(GalaxyAggregate):
                     # Integrate over halo mass axis
                     phi_tot = np.trapezoid(integrand[ok==1,None] * pdf,
                         x=mu, axis=0)
-                    return bin_c, np.interp(bin_c,
-                        np.log10(Ms_c[ok==1]), phi_tot,
-                        left=tiny_phi, right=tiny_phi)
+                    return bin_c, np.where(phi_tot > 0, phi_tot, tiny_phi)
                 else:
                     #
                     dndlnm = dndlnm_sat
@@ -1713,7 +1711,7 @@ class GalaxyCohort(GalaxyAggregate):
             phi = (dndlnm * np.log(10.)) * dlog10mdlog10M
 
             if bins is not None:
-                return bin_c, np.interp(bin_c, logMc[ok==1], phi[ok==1], 
+                return bin_c, np.interp(bin_c, logMc[ok==1], phi[ok==1],
                     left=tiny_phi, right=tiny_phi)
             else:
                 return logMc, phi
@@ -2142,9 +2140,13 @@ class GalaxyCohort(GalaxyAggregate):
         # dn/dlnL -> dn/dM, exactly: M = -2.5 log10 L + const.
         phi = np.ma.filled(phi_of_L, 0.) * 0.4 * np.log(10.)
 
-        # Same convention as the old path, which dropped phi <= tiny_phi
-        # before interpolating (so returned exactly 0 there).
-        phi[~(phi > tiny_phi)] = 0.
+        # Floor bins the model can't reach (lognormal tail underflow) at
+        # tiny_phi, so log10(phi) stays finite in fits. If no bin is above
+        # tiny_phi, return zeros (callers treat an all-zero LF specially).
+        if np.any(phi > tiny_phi):
+            phi = np.where(phi > tiny_phi, phi, tiny_phi)
+        else:
+            phi = np.zeros_like(phi)
 
         out = np.empty_like(phi)
         out[order] = phi
@@ -3933,8 +3935,7 @@ class GalaxyCohort(GalaxyAggregate):
         fd = self.get_dust_yield(z=z, Mh=Mh)
         if self.is_user_smhm:
             smhm = self.get_smhm(z=z, Mh=Mh)
-            smhm[Mh < self.get_Mmin(z)] = 0
-            smhm[Mh > self.get_Mmax(z)] = 0
+            smhm = np.where((Mh >= self.get_Mmin(z)) & (Mh <= self.get_Mmax(z)), smhm, 0.)
             Ms = smhm * Mh
         else:
             raise NotImplemented('help')
@@ -3945,10 +3946,14 @@ class GalaxyCohort(GalaxyAggregate):
             / 4. / np.pi / (Rd * cm_per_kpc)**2
 
         return Sd
-
-    def get_beta_approx(self, z, x1, x2, magbins, units='Ang', window=1):
+    
+    def get_beta_approx(self, z, x1, x2, magbins, units='Ang', window=1,
+        sigma=None, fill_empty=True):
         """
-        Computes a UV slope ("beta") from two points. This is approximate!  
+        Computes a UV slope ("beta") from two points, averaged over all
+        galaxies in each magnitude bin. Includes lognormal scatter in L
+        (consistent with get_lf), f_occ, and unevenly spaced bins; see
+        get_beta_terms for details.
 
         Parameters
         ----------
@@ -3957,94 +3962,123 @@ class GalaxyCohort(GalaxyAggregate):
         x1, x2 : int, float
             Wavelengths to use to estimate beta
         magbins : np.ndarray
-            Array of 1600A magnitude bin *centers*.
+            Array of 1600A magnitude bin *centers* (at least two). Bin edges
+            are taken halfway between neighbouring centres, so a fine grid
+            gives a smooth curve for plotting.
+        sigma : float, None
+            Scatter in ln(L). If None, use pop_scatter_sfh (or, if zero,
+            pop_scatter_sfr).
+        fill_empty : bool
+            Bins containing no galaxies (only possible without scatter, or
+            far outside the model's range): if True, use the beta of the
+            halo whose mean M1600 is closest to the bin centre; otherwise NaN.
+
+        .. note :: This is for a single population. To combine centrals and
+            satellites, sum get_beta_terms' num and den over populations.
 
         Returns
         -------
-        Array of 
+        Array of beta values, one per bin in `magbins`.
+        """
+        num, den, Mh_mags, Mh_beta = self.get_beta_terms(z, x1, x2, magbins,
+            units=units, window=window, sigma=sigma)
+
+        magbins = np.asarray(magbins, dtype=float)
+        beta_out = np.full(magbins.size, np.nan)
+        good = den > 0
+        beta_out[good] = num[good] / den[good]
+
+        if fill_empty and Mh_mags.size > 0:
+            for j in np.where(~good)[0]:
+                beta_out[j] = Mh_beta[np.argmin(np.abs(Mh_mags - magbins[j]))]
+
+        return beta_out
+
+    def get_beta_terms(self, z, x1, x2, mags, units='Ang', window=11,
+        sigma=None):
+        """
+        Pieces of the abundance-weighted mean UV slope in magnitude bins,
+        including lognormal scatter in L (consistent with get_lf).
+
+            num_j = int dlnMh n(Mh) P_j(Mh) beta(Mh)
+            den_j = int dlnMh n(Mh) P_j(Mh)
+
+        where P_j(Mh) is the fraction of galaxies in halos of mass Mh whose
+        M1600 falls in bin j. Bin edges sit halfway between the (possibly
+        unevenly spaced) centres `mags`. Scatter that rescales L at all
+        wavelengths (SFH/SFR scatter) leaves beta(Mh) unchanged and only
+        moves galaxies between bins: sigma_M = 2.5 / ln(10) * sigma_ln.
+
+        Returns num, den so populations (centrals + satellites) can be
+        summed before dividing.
         """
         lam1 = get_ang_from_x(x1, units=units)
         lam2 = get_ang_from_x(x2, units=units)
+        L1 = self.get_lum(z=z, x=x1, units=units, window=window,
+            use_tabs=False, units_out='erg/s/ang')
+        L2 = self.get_lum(z=z, x=x2, units=units, window=window,
+            use_tabs=False, units_out='erg/s/ang')
+        with np.errstate(all='ignore'):
+            beta = np.log(L2 / L1) / np.log(lam2 / lam1)
+        _x_, M1600 = self.get_mags(z=z, x=1600, units='Ang', window=101,
+            use_tabs=False)
 
-        lum1 = self.get_lum(z=z, x=x1, units='Ang',
-            window=window, use_tabs=False, units_out='erg/s/ang')
-        lum2 = self.get_lum(z=z, x=x2, units='Ang',
-            window=window, use_tabs=False, units_out='erg/s/ang')
-        
-        beta = np.log(lum2 / lum1) / np.log(lam2 / lam1)
+        if sigma is None:
+            if self.pf['pop_scatter_sfh'] > 0:
+                sigma = self.pf['pop_scatter_sfh']
+            else:
+                sigma = self.pf['pop_scatter_sfr']
 
-        
-        dbin = np.diff(magbins)[0]
-        _x_, M1600 = self.get_mags(z=z, x=1600, units='Ang',
-            window=101, use_tabs=False)
+        sigma_M = 2.5 * sigma / np.log(10.)
 
-        ##
-        # Need to compute Beta accounting for potential non-monotonic
-        # MUV (ugh)
+        # Galaxies per dlnMh, as in get_lf
         iz = self.get_zindex(z)
-        # 
-        
-        dmag = np.concatenate(([np.diff(M1600).min()], np.diff(M1600)))
-        ok = np.isfinite(M1600)
-        
-        _beta_, _dmag_ = split_by_sign(beta[ok==1], dmag[ok==1])
-        _mag_, _yy_ = split_by_sign(M1600[ok==1], dmag[ok==1])
-        _dndlnm_, _yy_ = split_by_sign(self.halos.tab_dndlnm[iz][ok==1], dmag[ok==1])
-        
-        dlnmdmag_nopad = np.abs(np.diff(self.halos.tab_lnM[ok==1]) / np.diff(M1600[ok==1]))
-        dlnmdmag = np.concatenate(([dlnmdmag_nopad.min()], dlnmdmag_nopad))
-        _dlnmdmag_, _yy_ = split_by_sign(dlnmdmag, dmag)
-        
-        nchunks = len(_dmag_)
-        num_by_chunk = np.zeros((magbins.size, nchunks))
-        beta_by_chunk = -99999 * np.ones((magbins.size, nchunks))
+        M = self.halos.tab_M
+        focc = self.get_focc(z=z, Mh=M) * np.ones_like(M)
+        ok = np.logical_and(M >= self.get_Mmin(z), M < self.get_Mmax(z))
 
-        for i in range(nchunks):
-            if not np.all(np.isfinite(_mag_[i])):
-                continue
-            # x-values need to be increasing for integration
-            if np.all(_dmag_[i] < 0):
-                x = _mag_[i][-1::-1]
-                y = _dndlnm_[i][-1::-1] * np.abs(_dlnmdmag_[i][-1::-1]) * _beta_[i][-1::-1]
-                yn = _dndlnm_[i][-1::-1] * np.abs(_dlnmdmag_[i][-1::-1])
-            else:
-                x = _mag_[i]
-                y = _dndlnm_[i] * np.abs(_dlnmdmag_[i]) * _beta_[i]
-                yn = _dndlnm_[i] * np.abs(_dlnmdmag_[i])
-            
-            # Don't bother if we've only got a single pt in this chunk
-            if len(x) <= 1:
-                continue
+        if self.is_central_pop:
+            n = np.where(ok, self.halos.tab_dndlnm[iz] * focc, 0.)
+        else:
+            fsurv = self.get_fsurv(z=z, Mh=M) * np.ones_like(M)
+            n_sub = np.trapezoid(self.halos.tab_dndlnm[iz,ok==1,None]
+                * self.halos.tab_dndlnm_sub[ok==1,:],
+                dx=self.halos.dlnm, axis=0)
+            n = np.where(M >= self.get_Mmin(z), focc * fsurv * n_sub, 0.)
 
-            for j, magbin in enumerate(magbins):
-                lo = magbin - 0.5 * dbin
-                hi = magbin + 0.5 * dbin
+        # Bin edges halfway between centres
+        mags = np.asarray(mags, dtype=float)
+        assert mags.size > 1, "Need at least two magnitude bins."
 
-                if np.all(x < lo):
-                    continue
-                if np.all(x > hi):
-                    continue
+        mid = 0.5 * (mags[1:] + mags[:-1])
+        lo = np.concatenate(([2 * mags[0] - mid[0]], mid))
+        hi = np.concatenate((mid, [2 * mags[-1] - mid[-1]]))
 
-                num_by_chunk[j,i] = integrate_with_subgrid_interp(
-                    x, yn, lo, hi, ignore_bounds_issue=1)
-                beta_by_chunk[j,i] = integrate_with_subgrid_interp(
-                    x, y, lo, hi, ignore_bounds_issue=1) \
-                         / num_by_chunk[j,i]
-                
-        beta_out = np.nan * np.ones_like(magbins)
-        for _i in range(magbins.size):
-            
-            if np.all(num_by_chunk[_i,:] == 0):
-                continue
-            else:
-                beta_out[_i] = np.average(beta_by_chunk[_i,:], 
-                    weights=num_by_chunk[_i,:])
-                
-        del x, y, yn, _mag_, _dndlnm_, dlnmdmag, dlnmdmag_nopad, \
-            _dlnmdmag_, _beta_, _yy_, \
-            beta_by_chunk, num_by_chunk, lum1, lum2, M1600, beta
+        live = np.isfinite(M1600) & np.isfinite(beta) & (n > 0)
+        if not np.any(live):
+            return np.zeros_like(mags), np.zeros_like(mags), \
+                M1600[live], beta[live]
 
-        return beta_out
+        Mb = M1600[live,None]
+        if sigma_M > 0:
+            # Fraction of a Gaussian (in M) between lo and hi. Use erfc on
+            # whichever side is the tail, so far-tail values don't cancel
+            # to zero.
+            s2 = np.sqrt(2.) * sigma_M
+            xlo = (lo[None,:] - Mb) / s2
+            xhi = (hi[None,:] - Mb) / s2
+            P = 0.5 * np.where(xlo > 0, erfc(xlo) - erfc(xhi),
+                erfc(-xhi) - erfc(-xlo))
+        else:
+            P = ((Mb >= lo[None,:]) & (Mb < hi[None,:])).astype(float)
+
+        lnM = self.halos.tab_lnM[live]
+        w = n[live,None] * P
+        den = np.trapezoid(w, x=lnM, axis=0)
+        num = np.trapezoid(w * beta[live,None], x=lnM, axis=0)
+
+        return num, den, M1600[live], beta[live]
+
 
     def get_beta_c94(self, z):
         pass
@@ -4970,6 +5004,7 @@ class GalaxyCohort(GalaxyAggregate):
                 
                 ##
                 # Convert to masked arrays
+                phi_tot = np.where(phi_tot > 0, phi_tot, tiny_phi)
                 lum = np.ma.array(Lh, mask=mask)
                 phi = np.ma.array(phi_tot, mask=mask, fill_value=-np.inf)
 
@@ -5126,6 +5161,7 @@ class GalaxyCohort(GalaxyAggregate):
                     mask = np.zeros_like(larr)
 
                 # Convert to masked arrays and be done
+                phi_tot = np.where(phi_tot > 0, phi_tot, tiny_phi)
                 lum = np.ma.array(Lh, mask=mask)
                 phi = np.ma.array(phi_tot, mask=mask, fill_value=-np.inf)
 
@@ -5689,15 +5725,26 @@ class GalaxyCohort(GalaxyAggregate):
 
             Ms = self.tab_fstar * self.halos.tab_M
 
-            #pars = get_pq_pars(self.pf['pop_ssfr'], self.pf)
-            #_ssfr_inst = ParameterizedQuantity(**pars)
-            #_ssfr = lambda **kwargs: _ssfr_inst.__call__(**kwargs)
+            if self.pf['pop_ssfr'] is not None:
+                # User-supplied sSFR(z, Ms): keep the per-redshift loop.
+                ssfr = np.zeros((self.halos.tab_z.size, self.halos.tab_M.size))
+                for i, z in enumerate(self.halos.tab_z):
+                    ssfr[i,:] = self.get_ssfr(z=z, Ms=Ms[i])
+            else:
+                # get_ssfr maps Ms back to Mh by interpolating on the same
+                # fstar(Mh) * Mh relation. Where that relation is strictly
+                # increasing, the interpolation returns the halo mass grid
+                # exactly, so the whole table is one 2-D SFR call.
+                yy, xx = self._tab_Mz
+                ssfr = self.get_sfr(z=xx, Mh=yy) * np.ones_like(yy) / Ms
 
-            ssfr = np.zeros((self.halos.tab_z.size, self.halos.tab_M.size))
-            for i, z in enumerate(self.halos.tab_z):
-                fstar = self.get_fstar(z=z, Mh=self.halos.tab_M)
-                Ms = fstar * self.halos.tab_M
-                ssfr[i,:] = self.get_ssfr(z=z, Ms=Ms)
+                # Rows where Ms(Mh) isn't strictly increasing: do it the
+                # original way.
+                mono = np.all(np.diff(Ms, axis=1) > 0, axis=1)
+                for i in np.flatnonzero(~mono):
+                    z = self.halos.tab_z[i]
+                    fstar = self.get_fstar(z=z, Mh=self.halos.tab_M)
+                    ssfr[i,:] = self.get_ssfr(z=z, Ms=fstar * self.halos.tab_M)
 
             self._tab_ssfr_ = ssfr
 
@@ -5925,83 +5972,41 @@ class GalaxyCohort(GalaxyAggregate):
         """
 
         if not hasattr(self, '_tab_sfrd_total_'):
-            Nz = self.halos.tab_z.size
+            tab_z = self.halos.tab_z
+            lnM = np.log(self.halos.tab_M)
 
-            ok = ~self._tab_sfr_mask
-            integrand = self.tab_sfr * self.halos.tab_dndlnm * self.tab_focc
+            live = (tab_z <= self.zform) & (tab_z > self.zdead)
 
-            ##
-            # Use cumulative_trapezoid instead and interpolate onto Mmin, Mmax
-            ##
-            ct = 0
-            self._tab_sfrd_total_ = np.zeros_like(self.halos.tab_z)
-            for _i, z in enumerate(self.halos.tab_z[-1::-1]):
+            if self.is_central_pop:
+                integ = (self.tab_sfr * self.halos.tab_dndlnm
+                    * self.tab_focc)[live]
+                kw = dict(x=lnM)
+            else:
+                # Subhalos per subhalo mass, summed over central halos, for
+                # all redshifts at once. tab_dndlnm_sub is (central, sat).
+                # This is trapezoid(dndlnm_c[:,None] * sub, dx, axis=0) for
+                # each redshift, written as a matrix product.
+                sub = self.halos.tab_dndlnm_sub
+                dndlnm_c = (self.halos.tab_dndm * self.halos.tab_M)[live]
+                n_sub = self.halos.dlnm * (dndlnm_c @ sub
+                    - 0.5 * (dndlnm_c[:,:1] * sub[0] + dndlnm_c[:,-1:] * sub[-1]))
 
-                i = self.halos.tab_z.size - _i - 1
+                integ = (self.tab_sfr * self.tab_focc * self.tab_fsurv)[live] \
+                    * n_sub
+                kw = dict(dx=self.halos.dlnm)
 
-                if z > self.zform:
-                    continue
+            # SFRD above each halo mass, for every live redshift.
+            tot = np.trapezoid(integ, axis=1, **kw)
+            cumtot = cumulative_trapezoid(integ, axis=1, initial=0.0, **kw)
+            above = tot[:,None] - cumtot
 
-                if z <= self.zdead:
-                    break
+            lnMmin = np.log(self._tab_Mmin[live])
+            lnMmax = np.log(self._tab_Mmax[live])
 
-                if self.is_central_pop:
-                    tot = np.trapezoid(integrand[i], x=np.log(self.halos.tab_M))
-                    cumtot = cumulative_trapezoid(integrand[i], x=np.log(self.halos.tab_M),
-                        initial=0.0)
-                else:
-                    fsurv = self.tab_fsurv[i,:]
-                    focc  = self.tab_focc[i,:]
-
-                    #  Need to sum up all subhalos over central population
-                    dndlnm_c = self.halos.tab_dndm[i,:] * self.halos.tab_M
-
-                    #
-                    dndlnm_sat = np.zeros_like(self.halos.tab_M)
-                    for j, Msat in enumerate(self.halos.tab_M):
-
-                        # Opposite of what we usually do. Integrating over central
-                        # halo abundance at fixed subhalo mass.
-
-                        # focc independent of central galaxy
-                        dndlnm = dndlnm_c * self.halos.tab_dndlnm_sub[:,j] \
-                            * focc[j] * fsurv[j]
-
-                        dndlnm_sat[j] = np.trapezoid(dndlnm, dx=self.halos.dlnm)
-
-                    integ = self.tab_sfr[i,:] * dndlnm_sat
-
-                    tot = np.trapezoid(integ, dx=self.halos.dlnm)
-                    cumtot = cumulative_trapezoid(integ, dx=self.halos.dlnm,
-                        initial=0.0)
-
-
-
-                above_Mmin = np.interp(np.log(self._tab_Mmin[i]),
-                        np.log(self.halos.tab_M), tot - cumtot)
-                above_Mmax = np.interp(np.log(self._tab_Mmax[i]),
-                        np.log(self.halos.tab_M), tot - cumtot)
-
-                #if above_Mmin < above_Mmax:
-                #    print("WARNING: SFRD(>Mmin) < SFRD(>Mmax) at z={}".format(z))
-
-                self._tab_sfrd_total_[i] = above_Mmin - above_Mmax
-
-                # Once the SFRD is zero, it's zero. Prevents annoying
-                # numerical artifacts / wiggles / spikes at late times,
-                # particularly when Mmin ~ Mmax.
-                continue
-
-                #now = self._tab_sfrd_total_[i]
-                #pre = self._tab_sfrd_total_[i+1]
-                #if now == 0 and pre > 0 and ct == 0:
-                #    z_dead = z
-                #    ct += 1
-                #elif now == 0 and ct > 0:
-                #    if (z_dead - z) >= 2 and abs(z - self.zdead) < 0.2:
-                #        break
-
-            #self._tab_sfrd_total_ *= g_per_msun / s_per_yr / cm_per_mpc**3
+            self._tab_sfrd_total_ = np.zeros_like(tab_z)
+            self._tab_sfrd_total_[live] = [
+                np.interp(lo, lnM, row) - np.interp(hi, lnM, row)
+                for lo, hi, row in zip(lnMmin, lnMmax, above)]
 
         return self._tab_sfrd_total_
 
