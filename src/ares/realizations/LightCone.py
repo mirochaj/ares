@@ -13,6 +13,8 @@ Description:
 import os
 import gc
 import time
+import hashlib
+import warnings
 import numpy as np
 from pathlib import Path
 from scipy.stats import truncnorm
@@ -1022,93 +1024,111 @@ class LightCone(object): # pragma: no cover
         img = buffer
 
         ##
-        # First, check for a pre-existing catalog in this channel.
-        fn_cat_ch = self.get_cat_fn(fov, channel, popid,
-            logmlim=logmlim, zlim=(zlo, zhi), wave_units=wave_units)
-        
-        if os.path.exists(fn_cat_ch):
-            
-            ra, dec, red, flux = self._load_cat(fn_cat_ch)
+        # First, check for final catalogs (from `generate_cats`) with a layer
+        # index from this realization, either in this channel (positions +
+        # fluxes) or of halo mass (positions + Mh), so we don't need to
+        # re-generate halos. Note: these are already restricted to the FoV
+        # and z < zmax, and shifted by `self.fxy`. Satellites whose centrals
+        # fall outside the FoV were removed by `generate_cats`, so we only
+        # use the halo mass catalog for centrals (otherwise luminosity
+        # draws would change).
+        is_sat = self.sim.pops[pid].is_satellite_pop
+        sats_ok = (not is_sat) or (getattr(self, 'seed_sats', None) is not None)
 
-            # Figure out what pixel each source is in
-            ra_bin = np.searchsorted(ra_e, ra, side='right')
-            dec_bin = np.searchsorted(dec_e, dec, side='right')
-            ra_ind = ra_bin - 1
-            de_ind = dec_bin - 1
+        flux = None
+        Mh = None
+        parents = None
+        cat = None
+        if sats_ok:
+            cat = self._read_cat_layer_fields(fov, channel, popid, zlim,
+                logmlim, wave_units=wave_units)
+            if cat is not None:
+                ra, dec, red, flux, flux_units = cat
+                # Catalog in user's `cat_units`, convert back to internal cgs
+                flux = flux / self.get_map_norm(flux_units)
+                _mh = self.read_cat_layer(fov, 'mh', popid, zlim, logmlim,
+                    wave_units=wave_units)
+                if _mh is not None:
+                    Mh = _mh[0]
+                elif include_galaxy_sizes:
+                    # Need Mh for sizes, fall back to halo catalog
+                    cat = flux = None
 
-            # Internally, these fluxes are always in
-            # erg/s/cm^2/Ang, but then integrated over channel.
-            # Will need channel width in Hz to recover specific
-            # intensities averaged over band.
-            #nu = c * 1e4 / np.mean(channel)
-            #dnu = (c * 1e4 / chan_mic[0]) - (c * 1e4 / chan_mic[1])
+        if (cat is None) and (not is_sat):
+            cat = self._read_cat_layer_fields(fov, 'mh', popid, zlim,
+                logmlim, wave_units=wave_units)
+            if cat is not None:
+                ra, dec, red, Mh, _ = cat
 
-            #_dat = self._get_flux_catalog(zlayer, logmlim, _red, _Mh,
-            #    channel, pid, seed=seed_kw['seed_lum'])
-            
-            flux *= 1. / self.get_map_norm(cat_units)
-        else:
+        if cat is None:
             # Run fresh if we didn't find anything
             ra, dec, red, Mh, parents = self.get_catalog_halos(
                 zlim=(zlo, zhi), logmlim=logmlim, popid=popid, verbose=verbose,
-                satellites=self.sim.pops[pid].is_satellite_pop,
+                satellites=is_sat,
                 logmmin_sats=logmmin_sats, layer_id=(ilayer, mlayer))
 
             # Could be empty layers for very massive halos and/or early times.
             if ra is None:
-                return #None, None, None
+                return
 
             # Correct for field position. Always (0,0) for log-normal boxes,
             # may not be for halo catalogs from sims.
             ra -= self.fxy[0]
             dec -= self.fxy[1]
+        
+        # Could be empty layers for very massive halos and/or early times.
+        if len(ra) == 0:
+            return
 
-            ##
-            # Figure out which bin each galaxy is in.
-            # Slightly faster than np.digitize
-            ra_bin = np.searchsorted(ra_e, ra, side='right')
-            dec_bin = np.searchsorted(dec_e, dec, side='right')
-            mask_ra = np.logical_or(ra_bin == 0, ra_bin == Npix[0]+1)
-            mask_de = np.logical_or(dec_bin == 0, dec_bin == Npix[1]+1)
-            ra_ind = ra_bin - 1
-            de_ind = dec_bin - 1
 
-            # Mask out galaxies that aren't in our desired image plane.
-            okp = np.logical_not(np.logical_or(mask_ra, mask_de))
+        ##
+        # Figure out which bin each galaxy is in.
+        # Slightly faster than np.digitize
+        ra_bin = np.searchsorted(ra_e, ra, side='right')
+        dec_bin = np.searchsorted(dec_e, dec, side='right')
+        mask_ra = np.logical_or(ra_bin == 0, ra_bin == Npix[0]+1)
+        mask_de = np.logical_or(dec_bin == 0, dec_bin == Npix[1]+1)
+        ra_ind = ra_bin - 1
+        de_ind = dec_bin - 1
 
-            # Filter out galaxies outside specified redshift range.
-            # [usually don't do this within layer, but hey, functionality there]
-            if zlim is not None:
-                okz = np.logical_and(red >= zlo, red < zhi)
-                ok = np.logical_and(okp, okz)
-            else:
-                okz = None
-                ok = okp
+        # Mask out galaxies that aren't in our desired image plane.
+        okp = np.logical_not(np.logical_or(mask_ra, mask_de))
 
-            # May have empty layers, e.g., very massive halos and/or very
-            # high redshifts.
-            if not np.any(ok):
-                return #None, None, None
+        # Filter out galaxies outside specified redshift range.
+        # [usually don't do this within layer, but hey, functionality there]
+        # Also apply z < zmax, as in `generate_cats`, since the last layer
+        # can extend beyond zmax (maps and catalogs then agree).
+        if zlim is not None:
+            okz = np.logical_and(red >= zlo, red < min(zhi, self.zlim[1]))
+        else:
+            okz = red < self.zlim[1]
+        
+        ok = np.logical_and(okp, okz)
 
-            ##
-            # Isolate OK entries.
-            ra = ra[ok==1]
-            dec = dec[ok==1]
-            red = red[ok==1]
+        # May have empty layers, e.g., very massive halos and/or very
+        # high redshifts.
+        if not np.any(ok):
+            return
+
+        ##
+        # Isolate OK entries.
+        ra = ra[ok==1]
+        dec = dec[ok==1]
+        red = red[ok==1]
+        ra_ind = ra_ind[ok==1]
+        de_ind = de_ind[ok==1]
+        if Mh is not None:
             Mh = Mh[ok==1]
-            ra_ind = ra_ind[ok==1]
-            de_ind = de_ind[ok==1]
+        if flux is not None:
+            flux = flux[ok==1]
 
-            # Need to filter `parents` also
-            if self.sim.pops[pid].is_satellite_pop:
-                parents = parents[ok==1]
-            else:
-                # parents is None in this case
-                pass
-
-            # Shape of (ra, dec, red) is just (Ngalaxies)
-
-            # Get flux from each object. Units = erg/s/cm^2/Hz.
+        # Need to filter `parents` also
+        if parents is not None:
+            parents = parents[ok==1]
+        
+        # Shape of (ra, dec, red) is just (Ngalaxies)
+        # Get flux from each object. Units = erg/s/cm^2/Hz.
+        if flux is None:
             flux = self._get_flux_catalog((zlo, zhi), logmlim, red, Mh, channel, 
                 pid, seed=seed_kw['seed_lum'])
 
@@ -1881,9 +1901,19 @@ class LightCone(object): # pragma: no cover
         fov : int, float
             Field of view (single dimension) in degrees, so total area is
             FOV^2/deg^2.
-        
-
+        keep_layers : bool
+            DEPRECATED. Previously saved a catalog for each (z, M) layer in
+            the `checkpoints` subdirectory, and would resume from them. Final
+            catalogs now carry a per-layer index instead, see
+            `read_cat_layer` to access the entries of individual layers.
         """
+
+        if keep_layers:
+            warnings.warn("`keep_layers` is deprecated for `generate_cats` "
+                "and will be removed: per-layer catalogs are no longer "
+                "written or read. Use `read_cat_layer` to access individual "
+                "(z, M) layers of the final catalogs.", DeprecationWarning,
+                stacklevel=2)
 
         # This attribute is only used internally during a run
         # to figure out an appropriate random number sequence.
@@ -1957,10 +1987,17 @@ class LightCone(object): # pragma: no cover
         red = []
         dat = []
         parh = []
+        # Per-layer index for final catalogs: one entry per (z, M) layer
+        # giving the first row and number of rows in the final catalog.
+        layer_index = []
+        run_sig = self._get_run_signature()
         for h, layer in enumerate(all_layers):  
 
             # Unpack info about this layer
             popid, channel, chname, zlayer, mlayer = layer
+
+            # Row in final catalog where this layer starts
+            n0 = len(ra)
 
             # Need channel in microns for internal routines
             chan_mic = self.convert_chan_to_micron(channel, wave_units)
@@ -1989,39 +2026,43 @@ class LightCone(object): # pragma: no cover
         
             izm = iz * len(mlayers) + im
 
-            # See if we already finished this map.
-            # Note that if this file exists, it's guaranteed that the
-            # corresponding ra, dec, and redshift catalogs are done too.
-            fn = self.get_cat_fn(fov, channel, popid,
-                logmlim=mlayer, zlim=zlayer, wave_units=wave_units)
-
             pb.update(h)
 
             if dryrun:
-                print(f"# Dry run: would run catalog {fn}")
+                print(f"# Dry run: would run catalog channel={channel}, "
+                    f"pop={popid}, z={zlayer}, logM={mlayer}"}")
                 continue
 
-            # Try to read from disk.
-            if os.path.exists(fn) and (not clobber):
-                if verbose:
-                    print(f"Found {fn}. Set clobber=True to overwrite.")
-                _ra, _dec, _red, _X, _Xunit = self._load_cat(fn)
-                ra.extend(list(_ra))
-                dec.extend(list(_dec))
-                red.extend(list(_red))
-                dat.extend(list(_X))
-            else:
+            # [deprecated `keep_layers`: per-layer catalogs used to be read
+            # from disk here, if they existed. Remove this `if True` and
+            # de-indent the block below when `keep_layers` is removed.]
+            if True:
+                # If we already have a final halo mass catalog from this
+                # realization (e.g., from `generate_cats(channels=['Mh'])`,
+                # possibly in an earlier session), read this layer from it
+                # rather than re-generating halos. These halos have already
+                # been restricted to the FoV and z < zmax and shifted by
+                # `self.fxy`, so the cuts below are no-ops.
+                _from_index = None
+                if (not self.sim.pops[pid].is_satellite_pop) and \
+                   (str(field_names[3]).lower() != 'mh'):
+                    _from_index = self._read_cat_layer_fields(fov, 'mh',
+                        popid, zlayer, mlayer, wave_units=wave_units)
 
-                # Get basic halo properties
-                # Note that, if this is a satellite population,
-                # the central population will be created under the hood
-                # (since satellite positions are generated wrt their parents)
-                _ra, _dec, _red, _Mh, _parents = \
-                    self.get_catalog_halos(zlim=zlayer,
-                    logmlim=mlayer, popid=popid, verbose=verbose,
-                    satellites=self.sim.pops[pid].is_satellite_pop,
-                    logmmin_sats=logmmin_sats, layer_id=(iz, im))
-
+                if _from_index is not None:
+                    _ra, _dec, _red, _Mh, _ = _from_index
+                    _parents = None
+                else:
+                    # Get basic halo properties
+                    # Note that, if this is a satellite population,
+                    # the central population will be created under the hood
+                    # (since satellite positions are generated wrt their parents)
+                    _ra, _dec, _red, _Mh, _parents = \
+                        self.get_catalog_halos(zlim=zlayer,
+                        logmlim=mlayer, popid=popid, verbose=verbose,
+                        satellites=self.sim.pops[pid].is_satellite_pop,
+                        logmmin_sats=logmmin_sats, layer_id=(iz, im))
+    
                 # Should be able to cache this, no? Just until we get
                 # to the next redshift and/or mass bin?
                 # Or, read from catalog? I/O can be slow...
@@ -2042,8 +2083,9 @@ class LightCone(object): # pragma: no cover
 
                     # Correct for field position. Always (0,0) for log-normal boxes,
                     # may not be for halo catalogs from sims.
-                    _ra -= self.fxy[0]
-                    _dec -= self.fxy[1]
+                    if _from_index is None:
+                        _ra -= self.fxy[0]
+                        _dec -= self.fxy[1]
 
                     # Hack out galaxies outside our requested lightcone.
                     ok = np.logical_and(np.abs(_ra)  < fov / 2.,
@@ -2236,23 +2278,6 @@ class LightCone(object): # pragma: no cover
                                 raise NotImplemented('Unrecognized `cat_units`.')
 
                         ##
-                        # Save
-                        if keep_layers:
-
-                            for ff, field in enumerate([_ra, _dec, _red, _dat]):
-                                # e.g., `parents` field for centrals is None
-                                if field in [[], None]:
-                                    continue
-
-                                fn_ff = self.get_cat_fn(fov, field_names[ff],
-                                    popid, logmlim=mlayer, zlim=zlayer,
-                                    wave_units=wave_units)
-                                self.save_cat(fn_ff, field, field_names[ff],
-                                    zlayer, mlayer, fov, fmt=fmt, hdr=hdr,
-                                    cat_units=field_units[ff],
-                                    clobber=clobber, verbose=verbose)
-
-                        ##
                         # This is just because all datasets will be arrays if
                         # they contain entries. If there are no entries, _dat
                         # will be either an empty list or None. The latter
@@ -2270,6 +2295,10 @@ class LightCone(object): # pragma: no cover
                 # End of else block that generates new catalog if one isn't found.
 
             # Back to level of loop over layers of work.
+            
+            # Record where this layer lives in the final catalog
+            layer_index.append((iz, im, zlayer[0], zlayer[1],
+                mlayer[0], mlayer[1], n0, len(ra) - n0))
 
             ##
             # Figure out if we're done with all the layers
@@ -2312,9 +2341,11 @@ class LightCone(object): # pragma: no cover
                     self.save_cat(_fn_ff, field,
                         field_names[ff], self.zlim, logmlim,
                         fov, fmt=fmt, hdr=hdr, cat_units=field_units[ff],
-                        clobber=clobber, verbose=verbose)
+                        clobber=clobber, verbose=verbose,
+                        layer_index=layer_index, run_sig=run_sig)
 
                 del ra, dec, red, dat, parh
+                layer_index = []
                 dat = []
                 ra = []
                 dec = []
@@ -3101,7 +3132,8 @@ class LightCone(object): # pragma: no cover
                         verbose=verbose, clobber=clobber)
 
     def save_cat(self, fn, cat, channel, zlim, logmlim, fov, fmt='fits',
-        hdr={}, clobber=False, verbose=False, cat_units=''):
+        hdr={}, clobber=False, verbose=False, cat_units='', layer_index=None,
+        run_sig=None):
         """
         Save galaxy catalog.
 
@@ -3113,6 +3145,14 @@ class LightCone(object): # pragma: no cover
             1-D Array containing the quantity to be saved.
         channel : str
             Name of the field being saved.
+        layer_index : list
+            Optional list of (iz, im, zlo, zhi, mlo, mhi, start, count), one
+            per (z, M) layer, giving rows of `cat` that came from each layer.
+            Saved as a 'LAYERS' extension (fits only), used by
+            `read_cat_layer`.
+        run_sig : str
+            Signature of the realization (see `_get_run_signature`), saved
+            in the header of the 'LAYERS' extension.
 
         """
 
@@ -3149,7 +3189,10 @@ class LightCone(object): # pragma: no cover
             coldefs = fits.ColDefs([col4])
 
             hdu = fits.BinTableHDU.from_columns(coldefs)
-            hdu.writeto(fn, overwrite=clobber)
+            hdus = [fits.PrimaryHDU(), hdu]
+            if layer_index is not None:
+                hdus.append(self._get_layer_index_hdu(layer_index, run_sig))
+            fits.HDUList(hdus).writeto(fn, overwrite=clobber)
         else:
             raise NotImplemented(f'Unrecognized `fmt` option "{fmt}"')
 
@@ -3309,12 +3352,22 @@ class LightCone(object): # pragma: no cover
             X = np.array(data[name], dtype=float)
             Xunit = f[1].header['TUNIT1']
 
+            # Files are named `cat_<field>_pop_<popid>[_suffix].fits` (see
+            # `get_cat_fn`), and <field> is not necessarily the column name
+            # (e.g., spectral channels are saved in a 'flux' column), so
+            # swap out <field> in the basename only.
+            _dir, _base = os.path.split(fn)
+            _i = _base.rfind('_pop_')
+            assert _base.startswith('cat_') and (_i > 0), \
+                f"Unrecognized catalog filename {fn}"
+
             out = []
             for field in ['ra', 'dec', 'z']:
                 if skip_pos or name in ['ra', 'dec', 'z']:
                     break
 
-                with fits.open(fn.replace(name, field)) as f:
+                _fn = os.path.join(_dir, f'cat_{field}{_base[_i:]}')
+                with fits.open(_fn) as f:
                     data = np.array(f[1].data, dtype=float)
 
                 out.append(data)
@@ -3378,3 +3431,149 @@ class LightCone(object): # pragma: no cover
             raise IOError("Did not find any files! Are prefix, suffix, and save_dir set appropriately?")
 
         return channels, zlayers, mlayers, ra_c, dec_c, layers
+
+    @staticmethod
+    def _stable_repr(obj):
+        """
+        repr that is stable across sessions, with arrays replaced by a hash
+        of their contents (numpy truncates the repr of large arrays).
+        """
+        if isinstance(obj, np.ndarray):
+            return f"arr{obj.shape}{obj.dtype}:" \
+                + hashlib.sha1(np.ascontiguousarray(obj).tobytes()).hexdigest()
+        if isinstance(obj, (list, tuple)):
+            return '(' + ','.join(LightCone._stable_repr(v) for v in obj) + ')'
+        if isinstance(obj, dict):
+            return '{' + ','.join(f'{k!r}:{LightCone._stable_repr(obj[k])}'
+                for k in sorted(obj)) + '}'
+        if isinstance(obj, (np.floating, np.integer, np.bool_)):
+            return repr(obj.item())
+        return repr(obj)
+
+    def _get_run_signature(self):
+        """
+        Return a hash identifying the current realization, i.e., everything
+        that determines which halos land in which (z, M) layer, or None if
+        the halo random seeds aren't all set (in which case every run is a
+        new realization and catalogs on disk shouldn't be re-used).
+
+        .. note :: Does NOT include the ARES model parameters, which are
+            assumed to be uniquely identified by `model_name`.
+        """
+        seeds = [getattr(self, f'seed_{s}', None)
+            for s in ['rho', 'halo_mass', 'halo_pos', 'halo_occ']]
+        if any(s is None for s in seeds):
+            return None
+
+        attrs = ['Lbox', 'dims', 'zlim', 'model_name', 'fxy',
+            '_logmlim_run', '_dlogm_run',
+            'seed_rho', 'seed_halo_mass', 'seed_halo_pos', 'seed_halo_occ',
+            'seed_sats', 'seed_lum', 'seed_rot', 'seed_tra', 'seed_profile',
+            'bias_model', 'bias_params', 'bias_replacement', 'bias_within_bin',
+            'randomise_in_cell', 'lightcone_corr', 'lightcone_max_evol',
+            'apply_rotations', 'apply_translations',
+            'distribute_sats_spatially', 'profile_info']
+        sig = self._stable_repr([(a, getattr(self, a, None)) for a in attrs])
+        return hashlib.sha1(sig.encode()).hexdigest()
+
+    def _get_layer_index_hdu(self, layer_index, run_sig):
+        names = ['iz', 'im', 'zlo', 'zhi', 'mlo', 'mhi', 'start', 'count']
+        fmts = ['K', 'K', 'D', 'D', 'D', 'D', 'K', 'K']
+        cols = [fits.Column(name=n, format=f,
+            array=np.array([row[i] for row in layer_index],
+                dtype=np.int64 if f == 'K' else float))
+            for i, (n, f) in enumerate(zip(names, fmts))]
+        hdu = fits.BinTableHDU.from_columns(cols, name='LAYERS')
+        hdu.header['RUNSIG'] = '' if run_sig is None else run_sig
+        return hdu
+
+    def _get_cat_index(self, fn):
+        """
+        Return dict mapping (iz, im) -> (first row, number of rows) for the
+        final catalog `fn`, or None if it doesn't exist, has no layer index,
+        or was made from a different realization.
+        """
+        sig = self._get_run_signature()
+        if (sig is None) or (not os.path.exists(fn)):
+            return None
+
+        if not hasattr(self, '_cat_index_cache'):
+            self._cat_index_cache = {}
+
+        key = (fn, os.path.getmtime(fn), sig)
+        if key not in self._cat_index_cache:
+            idx = None
+            with fits.open(fn, memmap=True) as f:
+                if ('LAYERS' in f) and (f['LAYERS'].header.get('RUNSIG') == sig):
+                    d = f['LAYERS'].data
+                    idx = {(int(a), int(b)): (int(i0), int(n))
+                        for a, b, i0, n in zip(d['iz'], d['im'], d['start'],
+                            d['count'])}
+            self._cat_index_cache[key] = idx
+
+        return self._cat_index_cache[key]
+
+    def read_cat_layer(self, fov, field, popid, zlayer, mlayer,
+        wave_units='um', suffix=None):
+        """
+        Read the entries of a final catalog (i.e., spanning the full redshift
+        and mass range of the run) that came from a single (z, M) layer,
+        using the layer index written by `generate_cats`.
+
+        .. note :: Only rows for this layer are read from disk.
+
+        Parameters
+        ----------
+        field : str, tuple
+            Name of catalog field, e.g., 'ra', 'dec', 'z', 'mh', or a
+            spectral channel.
+        zlayer, mlayer : tuple
+            Redshift and log10(halo mass) bounds of the layer.
+
+        Returns
+        -------
+        Tuple of (values, units), or None if no suitable catalog was found.
+        """
+        logmlim = getattr(self, '_logmlim_run', None)
+        if logmlim is None:
+            return None
+
+        fn = self.get_cat_fn(fov, field, popid, logmlim=logmlim,
+            zlim=self.zlim, wave_units=wave_units, suffix=suffix)
+
+        idx = self._get_cat_index(fn)
+        if idx is None:
+            return None
+
+        iz, im = self._get_chunk_id(zlayer, mlayer)
+        if (iz, im) not in idx:
+            return None
+
+        i0, n = idx[(iz, im)]
+        with fits.open(fn, memmap=True) as f:
+            name = f[1].columns[0].name
+            X = np.array(f[1].data[name][i0:i0+n], dtype=float)
+            units = f[1].header.get('TUNIT1', '')
+
+        return X, units
+
+    def _read_cat_layer_fields(self, fov, field, popid, zlayer, mlayer,
+        wave_units='um', suffix=None):
+        """
+        Read (ra, dec, z, field, units) for a single (z, M) layer from final
+        catalogs, or None if any of them can't be found (see
+        `read_cat_layer`).
+        """
+        out = []
+        for _field_ in ['ra', 'dec', 'z', field]:
+            res = self.read_cat_layer(fov, _field_, popid, zlayer, mlayer,
+                wave_units=wave_units, suffix=suffix)
+            if res is None:
+                return None
+            out.append(res[0])
+
+        if len(set(len(x) for x in out)) != 1:
+            return None
+
+        return (*out, res[1])
+
