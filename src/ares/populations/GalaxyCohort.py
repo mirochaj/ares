@@ -11,6 +11,7 @@ Description:
 """
 
 import os
+import hashlib
 import numbers
 import itertools
 import numpy as np
@@ -3653,6 +3654,14 @@ class GalaxyCohort(GalaxyAggregate):
 
         # Bracket redshift range
         ilo = np.argmin(np.abs(z - ltab_z))
+        if (ilo == 0) and (z < ltab_z[ilo]):
+            rows = slice(0, 1)                # below the table: lowest-z row
+        elif ilo == len(ltab_z) - 1:
+            rows = slice(ilo, ilo+1)          # above the table: highest-z row
+        else:
+            if ltab_z[ilo] > z:
+                ilo -= 1
+            rows = slice(ilo, ilo+2)          # two rows bracketing z
 
         ##
         # Use correction for mean of band [if provided] or exact wavelength
@@ -3667,16 +3676,16 @@ class GalaxyCohort(GalaxyAggregate):
             # Would be nice to use integrate_with_subgrid_interp
             # but haven't generalized beyond 1-D
             if iw1 == iw2:
-                lum = ltab[:,:,iw1] * abs(np.diff(_band))
+                lum = ltab[rows,:,iw1] * abs(np.diff(_band))
             else:
                 # Only integrate the redshift rows we actually need (ilo,ilo+1)
-                lum = np.trapezoid(ltab[ilo:ilo+2:,:,iw1:iw2+1], x=-freqs[iw1:iw2+1],
+                lum = np.trapezoid(ltab[rows,:,iw1:iw2+1], x=-freqs[iw1:iw2+1],
                     axis=-1)
                         
         elif x is not None:
             wave = get_ang_from_x(x, units=units)
             iw = np.argmin(np.abs(wave - ltab_w))
-            lum = ltab[:,:,iw]
+            lum = ltab[rows,:,iw]
         else:
             pass
 
@@ -3685,23 +3694,14 @@ class GalaxyCohort(GalaxyAggregate):
         elif wave < self._tab_lum_waves.min():
             return np.zeros_like(Ms)
 
-        # If requested z < tabulated range, just return whatever we have
-        # at the lower redshift bound.
-        if (ilo == 0) and (z < ltab_z[ilo]):
-            kludge = np.interp(np.log10(Ms), ltab_M, lum[ilo,:],
-                left=0, right=0)
-        # Same deal if requested z > tabulated range
-        elif ilo == len(ltab_z) - 1:
-            kludge = np.interp(np.log10(Ms), ltab_M, lum[-1,:],
-                left=0, right=0)
+        # `lum` now has 1 row (z outside tabulated range: just use the
+        # nearest edge) or 2 rows (bracketing z), so index relative to that.
+        kludge1 = np.interp(np.log10(Ms), ltab_M, lum[0,:],
+            left=0, right=0)
+        if lum.shape[0] == 1:
+            kludge = kludge1
         else:
-            # Make sure we're bracketing redshift range.
-            if ltab_z[ilo] > z:
-                ilo -= 1
-
-            kludge1 = np.interp(np.log10(Ms), ltab_M, lum[ilo,:],
-                left=0, right=0)
-            kludge2 = np.interp(np.log10(Ms), ltab_M, lum[ilo+1,:],
+            kludge2 = np.interp(np.log10(Ms), ltab_M, lum[1,:],
                 left=0, right=0)
             
             m = (kludge2 - kludge1) / (ltab_z[ilo+1] - ltab_z[ilo])
@@ -3711,6 +3711,56 @@ class GalaxyCohort(GalaxyAggregate):
 
         # Not a kludge in this case, just luminosity
         return kludge
+    def _get_lum_hm(self, z, wave, total_sat=False, fsel=None):
+        """
+        Cached call to `get_lum` for the halo model terms (get_ps_sh,
+        get_ps_1h, get_ps_2h via get_ps_kernel). The same luminosities get
+        requested many times, e.g., once per population pair and once per
+        term, so we hold onto them here.
+
+        Parameters
+        ----------
+        z : int, float
+            Redshift.
+        wave : int, float, tuple
+            Rest wavelength [Angstroms] or band (2-tuple, Angstroms).
+        total_sat : bool
+            Passed to `get_lum`.
+        fsel : np.ndarray
+            Selection window at this `z` (see _get_fsel). Only matters if
+            `total_sat` is True, in which case it's passed to `get_lum` as
+            `selection_criteria`.
+
+        Returns
+        -------
+        Luminosity [erg/s/Hz] for all halos in self.halos.tab_M. This is a
+        (read-only) array shared with the cache, so don't modify in place.
+
+        """
+        if not hasattr(self, '_cache_lum_hm'):
+            self._cache_lum_hm = {}
+
+        # Selection window only matters for total satellite luminosity.
+        if total_sat and (fsel is not None):
+            _fsel = np.ascontiguousarray(fsel)
+            fkey = (_fsel.shape, hashlib.blake2b(_fsel.tobytes(),
+                digest_size=16).digest())
+        else:
+            fsel = fkey = None
+
+        wkey = None if wave is None else tuple(np.atleast_1d(wave).tolist())
+        key = (float(z), wkey, bool(total_sat), fkey)
+
+        if key not in self._cache_lum_hm:
+            band = wave if type(wave) not in numeric_types else None
+            L = self.get_lum(z, x=wave, band=band, units='Angstrom',
+                units_out='erg/s/Hz', total_sat=total_sat,
+                selection_criteria=fsel)
+            L = np.array(L, dtype=float)
+            L.flags.writeable = False
+            self._cache_lum_hm[key] = L
+
+        return self._cache_lum_hm[key]
 
     def get_lum(self, z, x=1600, band=None, window=1, cam=None, filt=None, 
         units='Angstrom', units_out='erg/s/A', 
@@ -8084,18 +8134,10 @@ class GalaxyCohort(GalaxyAggregate):
         # ... and intensity field.
         else:
             
-            band = wave if type(wave) not in numeric_types else None
-            band2 = wave2 if type(wave2) not in numeric_types else None
+            lum1 = self._get_lum_hm(z, wave, total_sat=total_sat, fsel=_fsel)
+            lum2 = lum1 if wave2 is None else \
+                self._get_lum_hm(z, wave2, total_sat=total_sat, fsel=_fsel)
             
-            lum1 = self.get_lum(z, x=wave, band=band, units='Angstrom', 
-                units_out='erg/s/hz', total_sat=total_sat,
-                selection_criteria=_fsel if total_sat else None)
-            
-            lum2 = lum1 if wave2 is None else\
-                self.get_lum(z, x=wave2, band=band2, units='Angstrom', 
-                    units_out='erg/s/hz', total_sat=total_sat,
-                    selection_criteria=_fsel if total_sat else None)
-
             if term == 0:
                 f = dndlnm * self.get_lum_eff(z, np.sqrt(lum1 * lum2), 
                         _fsel, moment=2)
@@ -8170,7 +8212,6 @@ class GalaxyCohort(GalaxyAggregate):
             iz = self.get_zindex(z)
             _fsel1 = self._get_fsel(fsel1, z=z)
             _fsel2 = pop2._get_fsel(fsel2, z=z)
-            band2 = wave2 if type(wave2) not in numeric_types else None
 
             # joint selection        
             if fsel12 is None:
@@ -8182,9 +8223,7 @@ class GalaxyCohort(GalaxyAggregate):
             if self.is_central_pop:
                 dndlnm = self.halos.tab_dndlnm[iz] * self.tab_focc[iz]
 
-                lum_m = pop2.get_lum(z, x=wave2, band=band2, units='Angstrom', 
-                    units_out='erg/s/Hz', total_sat=False,
-                    selection_criteria=None)
+                lum_m = pop2._get_lum_hm(z, wave2)
             
                 # We could also have passed fsel into the `get_lum` call
                 # if we wanted to. Both would yield an effective luminosity
@@ -8201,9 +8240,7 @@ class GalaxyCohort(GalaxyAggregate):
                 # Latent assumption here is that satellites are
                 # agnostic about their central -- eventually could
                 # add another focc factor
-                lum_m = pop2.get_lum(z, x=wave2, band=band2, units='Angstrom', 
-                    units_out='erg/s/Hz', total_sat=False,
-                    selection_criteria=None)
+                lum_m = pop2._get_lum_hm(z, wave2)
                 lum = pop2.get_lum_eff(z, lum_m, _fsel_j[:,1])
 
                 # Here we're integrating over the m_sat dimension, leaving
@@ -8324,9 +8361,7 @@ class GalaxyCohort(GalaxyAggregate):
                     # wave2 != wave1 (and so pop2 is not None).
                     # When wave1=wave2, pop2 is None and we call
                     # get_ps_kernel in the near the top of this method
-                    band1 = wave1 if type(wave1) not in numeric_types else None
-                    lum1_m = self.get_lum(z, x=wave1, band=band1, units='Angstrom', 
-                        units_out='erg/s/Hz')
+                    lum1_m = self._get_lum_hm(z, wave1)
                     lum1 = self.get_lum_eff(z, lum1_m, _w1)
             else:
                 # Satellites per central: integrals over Mh,sat of
@@ -8345,10 +8380,7 @@ class GalaxyCohort(GalaxyAggregate):
                     # We integrate along Mh,sat
                     lum1 = self.halos.tab_dndlnm_sub @ (w_sat * _fsel1[:,0])
                 else:
-                    band1 = wave1 if type(wave1) not in numeric_types else None
-                    lum1_m = self.get_lum(z, x=wave1, band=band1, units='Angstrom', 
-                        units_out='erg/s/Hz', total_sat=False)
-                    
+                    lum1_m = self._get_lum_hm(z, wave1)
                     lum1_eff = self.get_lum_eff(z, lum1_m, _fsel1)
 
                     lum1 = self.halos.tab_dndlnm_sub @ (w_sat * lum1_eff)
@@ -8367,10 +8399,7 @@ class GalaxyCohort(GalaxyAggregate):
                     assert not pop2.is_diffuse, "This shouldnt happen but checking anyways"
                     lum2 = 1.
                 else:
-                    band2 = wave2 if type(wave2) not in numeric_types else None
-
-                    lum2_m = pop2.get_lum(z, x=wave2, band=band2, units='Angstrom', 
-                        units_out='erg/s/Hz')
+                    lum2_m = pop2._get_lum_hm(z, wave2)
                     
                     # We only get 1-h contributions from halos whose corresponding
                     # `fsel1` values are > 0.
@@ -8390,9 +8419,7 @@ class GalaxyCohort(GalaxyAggregate):
                 # Otherwise, galaxy/EBL cross
                 else:
                     
-                    band2 = wave2 if type(wave2) not in numeric_types else None
-                    lum2_m = pop2.get_lum(z, x=wave2, band=band2, units='Angstrom', 
-                        units_out='erg/s/Hz', total_sat=False)
+                    lum2_m = pop2._get_lum_hm(z, wave2)
                     
                     # See not in central/diffuse block above about 
                     # _fsel1 NOT hitting the intensity field.
