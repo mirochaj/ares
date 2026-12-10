@@ -350,6 +350,39 @@ class DustExtinction(object):
         else:
             raise NotImplemented('help')
 
+    def _get_attenuation_C00_multi(self, wave, Av):
+        """
+        Same as looping `get_curve` + `np.interp(Av, self.tab_Av, tab_A,
+        left=0)` over each element of `wave` (C00, no template extension),
+        but done for all wavelengths at once. Returns shape (Av.size,
+        wave.size).
+        """
+        tw = self.tab_waves_c
+        tA = self._tab_C00
+
+        # Nearest tabulated wavelength (ties to lower index, like argmin).
+        if np.all(np.diff(tw) > 0):
+            hi_ = np.clip(np.searchsorted(tw, wave), 1, tw.size-1)
+            lo_ = hi_ - 1
+            iw = np.where(np.abs(wave - tw[lo_]) <= np.abs(wave - tw[hi_]),
+                lo_, hi_)
+        else:
+            iw = np.argmin(np.abs(wave[:,None] - tw[None,:]), axis=1)
+
+        # np.interp(Av, xp, fp, left=0) with xp = tab_Av shared by all
+        # wavelengths: find brackets once, then apply to every fp = tA[iw].
+        xp = self.tab_Av
+        Av = np.asarray(Av, dtype=float)
+        fp = tA[iw,:]                               # (nw, nAv_tab)
+        jj = np.clip(np.searchsorted(xp, Av, side='right') - 1, 0, xp.size-2)
+        slope = (fp[:,jj+1] - fp[:,jj]) / (xp[jj+1] - xp[jj])[None,:]
+        A = slope * (Av - xp[jj])[None,:] + fp[:,jj]
+        A[:,Av == xp[-1]] = fp[:,-1:]
+        A[:,Av > xp[-1]] = fp[:,-1:]
+        A[:,Av < xp[0]] = 0
+
+        return A.T
+    
     def get_attenuation(self, wave, Av=None, Sd=None, MUV=None, beta=None,
         z=None):
         if type(wave) in numeric_types:
@@ -363,6 +396,8 @@ class DustExtinction(object):
             if type(wave) in numeric_types:
                 tab_A = self.get_curve(wave, z=z)
                 A = np.interp(Av, self.tab_Av, tab_A, left=0)
+            elif self.pf['pop_dust_template_extension'] is None:
+                A = self._get_attenuation_C00_multi(wave, Av)
             else:
                 A = np.zeros((len(Av), wave.size))
                 for i, _wave_ in enumerate(wave):

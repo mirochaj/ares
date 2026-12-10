@@ -2803,28 +2803,45 @@ class GalaxyCohort(GalaxyAggregate):
         sub = ltab[rows]
         freqs = c * 1e8 / ltab_w
 
+        # Nearest tabulated wavelength, same as np.argmin(np.abs(w - ltab_w))
+        # in _get_lum_from_tab (ties go to the lower index), but via
+        # searchsorted when ltab_w is sorted.
+        def _nearest(w):
+            if np.all(np.diff(ltab_w) > 0):
+                hi_ = np.clip(np.searchsorted(ltab_w, w), 1, ltab_w.size-1)
+                lo_ = hi_ - 1
+                return np.where(np.abs(w - ltab_w[lo_]) <= np.abs(w - ltab_w[hi_]),
+                    lo_, hi_)
+            return np.argmin(np.abs(w[:,None] - ltab_w[None,:]), axis=1)
+        
         lum = np.zeros((len(rows), ltab_M.size, nb))
         if waves is not None:
-            # Nearest tabulated wavelength, same as np.argmin(np.abs(wave -
-            # ltab_w)) in _get_lum_from_tab (ties go to the lower index),
-            # but via searchsorted since ltab_w is sorted.
-            if np.all(np.diff(ltab_w) > 0):
-                hi_ = np.clip(np.searchsorted(ltab_w, wave), 1, ltab_w.size-1)
-                lo_ = hi_ - 1
-                iw = np.where(np.abs(wave - ltab_w[lo_]) <= np.abs(wave - ltab_w[hi_]),
-                    lo_, hi_)
-            else:
-                iw = np.argmin(np.abs(wave[:,None] - ltab_w[None,:]), axis=1)
-            lum[...] = sub[:,:,iw]
-            
-        for j in (range(nb) if waves is None else []):
-            iw1 = np.argmin(np.abs(min(_band[j]) - ltab_w))
-            iw2 = np.argmin(np.abs(max(_band[j]) - ltab_w))
-            if iw1 == iw2:
-                lum[:,:,j] = sub[:,:,iw1] * abs(np.diff(_band[j]))
-            else:
-                lum[:,:,j] = np.trapezoid(sub[:,:,iw1:iw2+1],
-                    x=-freqs[iw1:iw2+1], axis=-1)
+            lum[...] = sub[:,:,_nearest(wave)]
+        else:
+            iw1 = _nearest(np.min(_band, axis=1))
+            iw2 = _nearest(np.max(_band, axis=1))
+
+            # Trapezoid segments over the wavelength range spanned by all
+            # bands (identical to those np.trapezoid forms), then sum
+            # segments [iw1, iw2) for each band at once. reduceat sums each
+            # band's segments directly, so narrow bands don't suffer the
+            # cancellation a cumulative-sum difference would.
+            w0 = iw1.min()
+            w1 = iw2.max() + 1
+            y = sub[:,:,w0:w1]
+            d = np.diff(-freqs[w0:w1])
+            segs = np.zeros(y.shape[:-1] + (w1 - w0,))
+            segs[...,:-1] = d * (y[...,1:] + y[...,:-1]) / 2.0
+            idx = np.empty(2 * nb, dtype=int)
+            idx[0::2] = iw1 - w0
+            idx[1::2] = iw2 - w0
+            lum[...] = np.add.reduceat(segs, idx, axis=-1)[...,0::2]
+
+            # Bands narrower than the table spacing (as in _get_lum_from_tab)
+            same = iw1 == iw2
+            if np.any(same):
+                lum[:,:,same] = sub[:,:,iw1[same]] \
+                    * np.abs(np.diff(_band[same], axis=1))[:,0]
 
         # Interpolate in log10(Ms), reproducing np.interp(left=0, right=0)
         # for all bands at once.
@@ -2859,7 +2876,7 @@ class GalaxyCohort(GalaxyAggregate):
 
     def _get_transmission_multi(self, z, bands=None, units='Angstroms',
         use_tabs=True, include_dust_transmission=True, waves=None,
-        include_igm_transmission=True):
+        include_igm_transmission=True, waves=None):
         """
         Same as `get_transmission` evaluated for each element of `bands` (or
         `waves`, if supplied instead), but computing galaxy properties
@@ -2871,7 +2888,7 @@ class GalaxyCohort(GalaxyAggregate):
             waves = np.mean(get_ang_from_x(bands, units=units), axis=1)
         else:
             waves = np.atleast_1d(get_ang_from_x(waves, units=units))
-            
+
         owaves = waves * 1e-4 * (1. + z)
 
         if not (include_dust_transmission or include_igm_transmission):
