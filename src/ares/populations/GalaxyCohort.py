@@ -2862,14 +2862,14 @@ class GalaxyCohort(GalaxyAggregate):
         )
 
         #
-        dndlnm_all = self.halos.tab_dndlnm_sub \
-            * focc[None,:] * fsurv[None,:] 
-        
         Lsat = self.get_lum_eff(z, Lsat, fsel)
 
-        # Integrate over subhalo mass dimension
-        Lh = np.trapezoid(Lsat[None,ok_s==1] * dndlnm_all[:,ok_s==1],
-            x=np.log(self.halos.tab_M[ok_s==1]), axis=1)
+        # Integrate over subhalo mass dimension. Written as a matrix-vector
+        # product (trapezoid weights folded into the vector) rather than
+        # integrating a 2-D (Mh_cen, Mh_sat) array.
+        w = self._get_trapz_w(np.log(self.halos.tab_M[ok_s==1]))
+        Lh = self.halos.tab_dndlnm_sub[:,ok_s==1] \
+            @ (Lsat[ok_s==1] * focc[ok_s==1] * fsurv[ok_s==1] * w)
 
         return Lh
 
@@ -4606,11 +4606,9 @@ class GalaxyCohort(GalaxyAggregate):
                 focc = self.tab_focc[iz]
                 fsurv = self.tab_fsurv[iz]
 
-                dndlnm_pre = self.halos.tab_dndlnm[iz][:,None] \
-                           * self.halos.tab_dndlnm_sub \
-                           * focc[None,:] * fsurv[None,:] * _fsel[:,0][None,:]
-                dndlnm = np.trapezoid(dndlnm_pre, dx=self.halos.dlnm, axis=0)
-    
+                # Integral over central mass, as a vector-matrix product.
+                dndlnm = ((self.halos.tab_dndlnm[iz] * self._tab_trapz_w_lnm)
+                    @ self.halos.tab_dndlnm_sub) * focc * fsurv * _fsel[:,0]
                 num = np.trapezoid(dndlnm, dx=self.halos.dlnm)
             
             if volume_density:
@@ -4650,11 +4648,10 @@ class GalaxyCohort(GalaxyAggregate):
             else:
                 focc = self.tab_focc[i]
                 fsurv = self.tab_fsurv[i,:]
-                dndlnm_pre = self.halos.tab_dndlnm[i][:,None] \
-                           * self.halos.tab_dndlnm_sub \
-                           * focc[None,:] * fsurv[None,:] * fsel[i,:,0][None,:]
-                dndlnm = np.trapezoid(dndlnm_pre, dx=self.halos.dlnm, axis=0)
-    
+                # Integral over central mass, as a vector-matrix product.
+                dndlnm = ((self.halos.tab_dndlnm[i] * self._tab_trapz_w_lnm)
+                    @ self.halos.tab_dndlnm_sub) * focc * fsurv * fsel[i,:,0]
+                
                 num[i] = np.trapezoid(dndlnm, dx=self.halos.dlnm) * dVdOmega
                     
         if zbin is not None:
@@ -4671,6 +4668,31 @@ class GalaxyCohort(GalaxyAggregate):
             #return np.trapezoid(num, x=self.halos.tab_z)
         else:
             return num
+    
+    @cached_property
+    def _tab_trapz_w_lnm(self):
+        """
+        Trapezoid-rule weights on the (uniform) ln(Mh) grid, so that
+        np.trapezoid(y, dx=self.halos.dlnm) == np.dot(w, y) (to rounding).
+        """
+        w = np.full(self.halos.tab_M.size, self.halos.dlnm)
+        w[0] *= 0.5
+        w[-1] *= 0.5
+        return w
+
+    @staticmethod
+    def _get_trapz_w(x):
+        """
+        Trapezoid-rule weights for arbitrary abscissae `x`, so that
+        np.trapezoid(y, x=x) == np.dot(w, y) (to rounding).
+        """
+        w = np.zeros_like(x, dtype=float)
+        if x.size < 2:
+            return w
+        dx = np.diff(x)
+        w[:-1] += 0.5 * dx
+        w[1:] += 0.5 * dx
+        return w
 
     def _get_fsel_winterp(self, z, selection_criteria, Lh, Lh_orig=None):
         """
