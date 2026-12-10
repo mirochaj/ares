@@ -2462,6 +2462,252 @@ class GalaxyCohort(GalaxyAggregate):
 
         return None
 
+    def _can_use_spec_tab(self, Mh, band, total_sat):
+        """
+        Can `get_spec` compute all wavelengths at once (via `_get_spec_tab`)?
+        Only for the tabulated-SED case.
+        """
+        return (self.pf['pop_lum_tab'] is not None) \
+            and self.pf['pop_star_formation'] \
+            and (self.pf['pop_lum_func'] is None) \
+            and (self.pf['pop_halos'] is None) \
+            and (self.pf['pop_lum_per_sfr'] is None) \
+            and (not self.pf['pop_lum_per_mass']) \
+            and isinstance(Mh, np.ndarray) and (Mh.ndim == 1) \
+            and isinstance(band, np.ndarray) and (band.ndim == 2) \
+            and (self.is_central_pop or (not total_sat))
+    
+    def _get_spec_tab(self, z, waves, band, Mh, use_tabs=False,
+        units_out='erg/s/Hz', include_dust_transmission=True,
+        include_igm_transmission=True):
+        """
+        Same as looping `get_lum(z, band=band[i], Mh=Mh, ...)` over all
+        `waves`, but with the halo-property, table, and transmission work
+        done once for all wavelengths. Only valid when `_can_use_spec_tab`.
+
+        Returns array of shape (Mh.size, waves.size).
+        """
+        units = 'Angstroms'
+        tab_M = self.halos.tab_M
+        nw = len(waves)
+        lum = np.zeros((Mh.size, nw))
+
+        ##
+        # Enforce Emin and Emax (as in get_lum)
+        x_eV = get_wave_or_equivalent(band, units, 'eV')
+        keep = ~np.logical_or(np.all(x_eV < self.pf['pop_Emin'], axis=1),
+                              np.all(x_eV > self.pf['pop_Emax'], axis=1))
+        if not np.any(keep):
+            return lum
+
+        ik = np.flatnonzero(keep)
+        bands = band[keep]
+
+        ##
+        # Halo properties needed at all wavelengths.
+        if use_tabs:
+            iz = self.get_zindex(z)
+            sfr = self.tab_sfr[iz,:]
+        else:
+            sfr = self.get_sfr(z=z, Mh=tab_M)
+
+        # Lines (scalar per wavelength, in erg/s/Hz/(Msun/yr))
+        Lline = np.array([self._get_lum_lines_per_sfr(z, x=waves[i],
+            band=band[i], units=units, units_out='erg/s/Hz') for i in ik],
+            dtype=float)
+        Lh_l = sfr[:,None] * Lline[None,:]
+
+        if self.pf['pop_lum_per_sfr_off_wave'] == 0:
+            Lh = Lh_l * 1.
+        else:
+            Ms_obs = self.get_mstell_obs(z=z, Mh=tab_M)
+            Lh_c = self._get_lum_from_tab_multi(z, Ms_obs, bands, units=units)
+
+            fesc = np.ones_like(Lh_c)
+            for j, i in enumerate(ik):
+                fesc[:,j] = self.get_fesc(z, Mh=tab_M, x=waves[i],
+                    band=band[i], units=units)
+
+            Lh = Lh_c * fesc + Lh_l
+
+        dnu = get_dwave_or_equivalent(bands, units, units_out)
+        if isinstance(dnu, np.ndarray):
+            Lh = Lh / dnu[:,0][None,:]
+        else:
+            Lh = Lh / dnu
+
+        ok = np.logical_and(tab_M >= self.get_Mmin(z), tab_M < self.get_Mmax(z))
+        Lh[~ok,:] = 0
+
+        ##
+        # Transmission, shape (tab_M.size, num kept waves)
+        T = self._get_transmission_multi(z, bands, units=units,
+            use_tabs=use_tabs,
+            include_dust_transmission=include_dust_transmission,
+            include_igm_transmission=include_igm_transmission)
+        T = T * np.ones_like(Lh)
+
+        ##
+        # Map onto `Mh`. Same as _get_lum_stellar_pop: log-interpolate over
+        # halos with L > 0. If Mh is tab_M and L > 0 over a contiguous range
+        # (the usual case), that's just Lh itself (to machine precision).
+        same_M = (Mh.size == tab_M.size) and np.array_equal(Mh, tab_M)
+        pos = Lh > 0
+        cnt = pos.sum(axis=0)
+        first = np.argmax(pos, axis=0)
+        last = Lh.shape[0] - 1 - np.argmax(pos[::-1], axis=0)
+        contig = np.logical_or(cnt == 0, last - first + 1 == cnt)
+
+        if same_M:
+            Lm = Lh.copy()
+            Tm = T
+        else:
+            Lm = np.zeros((Mh.size, Lh.shape[1]))
+            Tm = np.zeros((Mh.size, Lh.shape[1]))
+
+        logM = np.log10(tab_M)
+        logMh = np.log10(Mh)
+        for j in range(Lh.shape[1]):
+            if not same_M:
+                Tm[:,j] = np.interp(logMh, logM, T[:,j])
+            if same_M and contig[j]:
+                continue
+            if cnt[j] == 0:
+                Lm[:,j] = 0
+                continue
+            p = pos[:,j]
+            Lm[:,j] = 10**np.interp(logMh, logM[p], np.log10(Lh[p,j]),
+                left=-np.inf, right=-np.inf)
+
+        ##
+        # Apply transmission (get_lum zeroes a wavelength if T == 0 everywhere)
+        allzero = np.all(T == 0, axis=0)
+        Lm = Lm * Tm
+        Lm[:,allzero] = 0
+
+        lum[:,ik] = Lm
+
+        return lum
+
+    def _get_lum_from_tab_multi(self, z, Ms, bands, units='Angstroms'):
+        """
+        Vectorized version of `_get_lum_from_tab` for many bands at once.
+        Only integrates the (at most two) table redshifts we need.
+
+        Returns array of shape (Ms.size, len(bands)).
+        """
+        ltab = self.tab_lum # (redshift, mass, wave)
+        ltab_z = self._tab_lum_z
+        ltab_M = self._tab_lum_Ms # actually log10(stellar mass)
+        ltab_w = self._tab_lum_waves
+
+        _band = get_ang_from_x(bands, units=units)
+        wave = np.mean(_band, axis=1)
+        nb = _band.shape[0]
+
+        # Bracket redshift range (same logic as _get_lum_from_tab)
+        ilo = np.argmin(np.abs(z - ltab_z))
+        if (ilo == 0) and (z < ltab_z[ilo]):
+            rows = [0]
+        elif ilo == len(ltab_z) - 1:
+            rows = [len(ltab_z) - 1]
+        else:
+            if ltab_z[ilo] > z:
+                ilo -= 1
+            rows = [ilo, ilo+1]
+
+        sub = ltab[rows]
+        freqs = c * 1e8 / ltab_w
+
+        lum = np.zeros((len(rows), ltab_M.size, nb))
+        for j in range(nb):
+            iw1 = np.argmin(np.abs(min(_band[j]) - ltab_w))
+            iw2 = np.argmin(np.abs(max(_band[j]) - ltab_w))
+            if iw1 == iw2:
+                lum[:,:,j] = sub[:,:,iw1] * abs(np.diff(_band[j]))
+            else:
+                lum[:,:,j] = np.trapezoid(sub[:,:,iw1:iw2+1],
+                    x=-freqs[iw1:iw2+1], axis=-1)
+
+        # Interpolate in log10(Ms), reproducing np.interp(left=0, right=0)
+        # for all bands at once.
+        xq = np.log10(Ms)
+        xp = ltab_M
+        jj = np.clip(np.searchsorted(xp, xq, side='right') - 1, 0, xp.size-2)
+        dx = (xq - xp[jj])[:,None]
+        lo = xq < xp[0]
+        hi = xq > xp[-1]
+        at_end = xq == xp[-1]
+
+        kl = []
+        for r in range(len(rows)):
+            fp = lum[r]
+            slope = (fp[jj+1] - fp[jj]) / (xp[jj+1] - xp[jj])[:,None]
+            k = slope * dx + fp[jj]
+            k[at_end] = fp[-1]
+            k[lo] = 0
+            k[hi] = 0
+            kl.append(k)
+
+        if len(rows) == 1:
+            kludge = kl[0]
+        else:
+            m = (kl[1] - kl[0]) / (ltab_z[ilo+1] - ltab_z[ilo])
+            kludge = kl[0] + m * (z - ltab_z[ilo])
+
+        out = np.logical_or(wave > ltab_w.max(), wave < ltab_w.min())
+        kludge[:,out] = 0
+
+        return kludge
+
+    def _get_transmission_multi(self, z, bands, units='Angstroms',
+        use_tabs=True, include_dust_transmission=True,
+        include_igm_transmission=True):
+        """
+        Same as `get_transmission` evaluated for each element of `bands`, but
+        computing galaxy properties (e.g., Av) only once.
+
+        Returns array of shape (tab_M.size, len(bands)) [or broadcastable].
+        """
+        waves = np.mean(get_ang_from_x(bands, units=units), axis=1)
+        owaves = waves * 1e-4 * (1. + z)
+
+        if not (include_dust_transmission or include_igm_transmission):
+            return np.ones((1, waves.size))
+
+        if self.is_dusty and include_dust_transmission and (not self.dust.is_irxb):
+            if self.pf['pop_dust_template'] is not None:
+                if use_tabs:
+                    iz = self.get_zindex(z)
+                    Av = self.tab_Av[iz,:]
+                else:
+                    Ms = self.get_mstell(z=z, Mh=self.halos.tab_M)
+                    sfr = self.get_sfr(z=z, Mh=self.halos.tab_M)
+                    Av = self.get_Av(z=z, Ms=Ms, SFR=sfr, Mh=self.halos.tab_M)
+                Sd = None
+            elif self.pf['pop_dust_yield'] is not None:
+                Av = None
+                Sd = self.get_dust_surface_density(z, Mh=self.halos.tab_M)
+
+            # C00 templates loop over wavelength internally anyway; for
+            # anything else, loop here to be safe (e.g., template extensions).
+            if self.dust.is_template and self.dust.method.startswith('C00'):
+                Tdust = self.dust.get_transmission(waves, Av=Av, Sd=Sd, z=z)
+            else:
+                Tdust = np.array([self.dust.get_transmission(w,
+                    Av=Av, Sd=Sd, z=z).squeeze() for w in waves]).T
+            if Tdust.ndim == 1:
+                Tdust = Tdust[None,:]
+        else:
+            Tdust = np.ones((1, waves.size))
+
+        if include_igm_transmission:
+            Tigm = self.igm.get_transmission(z, owaves)[None,:]
+        else:
+            Tigm = 1
+
+        return Tdust * Tigm
+
     def get_spec(self, z, waves, Mh=None, use_tabs=False,
         band=None, window=1, units_out='erg/s/Hz', load=True, raw=False,
         nebular_only=False, include_dust_transmission=True,
@@ -2494,7 +2740,16 @@ class GalaxyCohort(GalaxyAggregate):
                 assert band.shape[0] == len(waves)
                 dlam = np.abs(np.diff(band, axis=1))
                 dfreq = np.abs(np.diff(c * 1e8 / band, axis=1))
+            
+            # If we're using tabulated SEDs, we can do all the wavelengths
+            # in one shot.
+            if self._can_use_spec_tab(Mh, band, total_sat):
+                return self._get_spec_tab(z, waves, band, Mh=Mh,
+                    use_tabs=use_tabs, units_out=units_out,
+                    include_dust_transmission=include_dust_transmission,
+                    include_igm_transmission=include_igm_transmission)
 
+            # Otherwise we've got a loop over waves
             lum = np.zeros((Mh.size, waves.size))
             for i, wave in enumerate(waves):
                 lum[:,i] = self.get_lum(z, x=wave, units='Angstroms',
@@ -2867,10 +3122,14 @@ class GalaxyCohort(GalaxyAggregate):
         # Integrate over subhalo mass dimension. Written as a matrix-vector
         # product (trapezoid weights folded into the vector) rather than
         # integrating a 2-D (Mh_cen, Mh_sat) array.
-        w = self._get_trapz_w(np.log(self.halos.tab_M[ok_s==1]))
-        Lh = self.halos.tab_dndlnm_sub[:,ok_s==1] \
-            @ (Lsat[ok_s==1] * focc[ok_s==1] * fsurv[ok_s==1] * w)
-
+        # ok_s is a contiguous mass range, so use a slice (a view) rather
+        # than a boolean index (which copies the (Mh_cen, Mh_sat) table).
+        idx = np.flatnonzero(ok_s)
+        if idx.size == 0:
+            return np.zeros_like(self.halos.tab_M)
+        s = slice(idx[0], idx[-1] + 1)
+        w = self._get_trapz_w(np.log(self.halos.tab_M[s]))
+        Lh = self.halos.tab_dndlnm_sub[:,s] @ (Lsat[s] * focc[s] * fsurv[s] * w)
         return Lh
 
     @cached_property
@@ -3392,6 +3651,9 @@ class GalaxyCohort(GalaxyAggregate):
         ltab_M = self._tab_lum_Ms # actually log10(stellar mass)
         ltab_w = self._tab_lum_waves
 
+        # Bracket redshift range
+        ilo = np.argmin(np.abs(z - ltab_z))
+
         ##
         # Use correction for mean of band [if provided] or exact wavelength
         if band is not None:
@@ -3407,7 +3669,8 @@ class GalaxyCohort(GalaxyAggregate):
             if iw1 == iw2:
                 lum = ltab[:,:,iw1] * abs(np.diff(_band))
             else:
-                lum = np.trapezoid(ltab[:,:,iw1:iw2+1], x=-freqs[iw1:iw2+1],
+                # Only integrate the redshift rows we actually need (ilo,ilo+1)
+                lum = np.trapezoid(ltab[ilo:ilo+2:,:,iw1:iw2+1], x=-freqs[iw1:iw2+1],
                     axis=-1)
                         
         elif x is not None:
@@ -3421,9 +3684,6 @@ class GalaxyCohort(GalaxyAggregate):
             return np.zeros_like(Ms)
         elif wave < self._tab_lum_waves.min():
             return np.zeros_like(Ms)
-
-        # Bracket redshift range
-        ilo = np.argmin(np.abs(z - ltab_z))
 
         # If requested z < tabulated range, just return whatever we have
         # at the lower redshift bound.
