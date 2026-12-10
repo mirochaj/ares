@@ -1328,6 +1328,13 @@ class Population(object):
                 Emin=E.min(), Emax=E.max(), E_user=E)
 
             assert np.all(dfreq > 0), "Negative delta nu's!"
+
+            # Band-average the emissivity over each RTE frequency bin
+            # (rest-frame edges halfway between neighboring grid energies)
+            # rather than sampling it at the bin centre. This prevents
+            # narrow SED features (lines, breaks) from aliasing onto the
+            # (coarse) RTE grid.
+            band_avg = self.pf['pop_emissivity_band_avg'] and (E.size > 1)
             
             # Fast path: all photon energies at once (see GalaxyCohort).
             use_multi = hasattr(self, '_can_use_emissivity_multi') \
@@ -1336,21 +1343,20 @@ class Population(object):
             for ll in range(Nz):
                 if use_multi:
                     pb.update(Nf * (ll + 1) - 1)
-                    _tot = self._get_emissivity_multi(z[ll], _waves)
+                    _tot = self._get_emissivity_multi(z[ll], _waves,
+                        bands=bands if band_avg else None)
                     epsilon[ll,:] = _tot / H[ll] / (E * erg_per_ev)
                     continue
                 for jj in range(Nf):
                     pb.update(jj + Nf * ll)
 
-                    _band = tuple(bands[jj]) if E.size > 1 else None
+                    _band = tuple(bands[jj]) if band_avg else None
 
-                    # Put Hz^-1 back in by hand [since `band` integrates]
-                    #_tot = self.get_emissivity(z[ll], x=_waves[jj],
-                    #    units='Ang', units_out='erg/s/Hz',
-                    #    band=_band) / dfreq[jj]
+                    # Note: with `band`, get_emissivity (via get_lum) already
+                    # returns the band average per Hz, so no / dfreq here.
                     _tot = self.get_emissivity(z[ll], x=_waves[jj],
                         units='Ang', units_out='erg/s/Hz',
-                        band=None)
+                        band=_band)
 
                     # Convert from luminosity in erg to photons / s / Hz
                     epsilon[ll,jj] = _tot / H[ll] / (E[jj] * erg_per_ev)

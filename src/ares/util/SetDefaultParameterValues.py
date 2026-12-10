@@ -933,6 +933,9 @@ def PopulationParameters():
     "pop_lum_per_sfr": None,
 
     "pop_lum_per_sfr_off_wave": 1,
+    # If True, RTE emissivities are averaged over each RTE frequency bin
+    # rather than evaluated at bin centres (avoids aliasing narrow features)
+    "pop_emissivity_band_avg": 1,
     "pop_lum_per_sfr_at_wave": None,
     "pop_lum_corr": None,
     "pop_lum_tab": None,

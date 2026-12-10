@@ -100,8 +100,44 @@ class Simulation(object):
 
         return None
 
+    def _get_band_avg_flux(self, x, flux, bands, wave_units, flux_units):
+        """
+        Average an EBL spectrum over `bands`, the same way galaxy counts do:
+        <I_nu> over frequency within each band, times nu at the band center.
+
+        Parameters
+        ----------
+        x : np.ndarray
+            Ascending wavelengths (or equivalent) in `wave_units`.
+        flux : np.ndarray
+            Spectrum at `x`: nu * I_nu if flux_units='SI', else I_nu.
+        bands : np.ndarray
+            Band edges, shape (num bands, 2), in `wave_units`.
+
+        """
+        nu = get_wave_or_equivalent(x, wave_units, 'hz')
+        is_nuInu = flux_units.lower() == 'si'
+        Inu = flux / nu if is_nuInu else flux
+
+        # Ascending frequency, with I_nu linear between grid points.
+        nu, Inu = nu[::-1], Inu[::-1]
+
+        out = np.zeros(len(bands))
+        for j, band in enumerate(bands):
+            nu1, nu2 = np.sort(get_wave_or_equivalent(np.asarray(band, dtype=float),
+                wave_units, 'hz'))
+            inside = (nu > nu1) & (nu < nu2)
+            nug = np.concatenate([[nu1], nu[inside], [nu2]])
+            Ig = np.interp(nug, nu, Inu)
+            out[j] = np.trapezoid(Ig, x=nug) / (nu2 - nu1)
+            if is_nuInu:
+                out[j] *= get_wave_or_equivalent(np.mean(band), wave_units, 'hz')
+
+        return out
+    
     def get_ebl_intensity(self, wave_units='mic', flux_units='SI', pops=None,
-        zlow=None, bands=None, magbins=None, compute_via_counts=False, **kwargs):
+        zlow=None, bands=None, magbins=None, compute_via_counts=False, 
+        band_avg=True, **kwargs):
         """
         Return the extragalactic background light (EBL) over all wavelengths.
 
@@ -128,6 +164,11 @@ class Simulation(object):
         magbins : np.ndarray 
             If `bands` is not None, also need to decide on magnitude bins.
             These are bin centers in *apparent* AB mags.
+        band_avg : bool
+            If `bands` is provided and compute_via_counts=False, return the
+            RTE solution averaged over each band (<I_nu> over frequency,
+            times nu at the band centre, i.e., the same quantity the counts
+            give). If False, just interpolate to the band centre.
 
 
         .. note :: 'SI' units means nW / m^2 / sr, 'cgs' means erg/s/Hz/sr.
@@ -214,9 +255,13 @@ class Simulation(object):
                 if bands is None:
                     x = _x
                     flux = _flux
-                else:
+                elif not band_avg:
                     x = bands.mean(axis=1)
                     flux = np.interp(x, _x, _flux)
+                else:
+                    x = bands.mean(axis=1)
+                    flux = self._get_band_avg_flux(_x, _flux, bands,
+                        wave_units, flux_units)
 
             data[i] = x, flux
 

@@ -1343,13 +1343,17 @@ class GalaxyCohort(GalaxyAggregate):
             and (not self.pf['pop_lum_per_mass']) \
             and (self.is_central_pop or self.is_satellite_pop)
 
-    def _get_lum_mono_multi(self, z, waves):
+    def _get_lum_mono_multi(self, z, waves, bands=None):
         """
         Same as looping `get_lum(z, x=wave, units='Ang', units_out='erg/s/Hz',
         total_sat=True)` over all `waves` [Angstroms], but with halo
         properties, table look-ups, and transmission done once for all
         wavelengths. Only valid when `_can_use_emissivity_multi`, and for `z`
         on the halo redshift grid (as in get_emissivity).
+
+        If `bands` (shape (waves.size, 2), rest-frame edges in Angstroms) is
+        supplied, returns the band-averaged luminosity instead, i.e., the same
+        as `get_lum(..., band=bands[j])` for each j.
 
         Returns array of shape (tab_M.size, waves.size).
         """
@@ -1360,32 +1364,46 @@ class GalaxyCohort(GalaxyAggregate):
 
         ##
         # Enforce Emin and Emax (as in get_lum)
-        x_eV = get_wave_or_equivalent(waves, units, 'eV')
-        keep = ~np.logical_or(x_eV < self.pf['pop_Emin'],
-                              x_eV > self.pf['pop_Emax'])
+        if bands is None:
+            x_eV = get_wave_or_equivalent(waves, units, 'eV')
+            keep = ~np.logical_or(x_eV < self.pf['pop_Emin'],
+                                  x_eV > self.pf['pop_Emax'])
+        else:
+            bands = np.asarray(bands, dtype=float)
+            x_eV = get_wave_or_equivalent(bands, units, 'eV')
+            keep = ~np.logical_or(np.all(x_eV < self.pf['pop_Emin'], axis=1),
+                                  np.all(x_eV > self.pf['pop_Emax'], axis=1))
+        
         if not np.any(keep):
             return lum
 
         ik = np.flatnonzero(keep)
         w = waves[keep]
+        bk = None if bands is None else bands[keep]
+        _b = (lambda i: None) if bands is None else (lambda i: bands[i])
 
         ##
-        # As in _get_lum_stellar_pop (use_tabs=True, band=None)
+        # As in _get_lum_stellar_pop (use_tabs=True)
         sfr = self.tab_sfr[iz,:]
 
         Lline = np.array([self._get_lum_lines_per_sfr(z, x=waves[i],
-            band=None, units=units, units_out='erg/s/Hz') for i in ik],
+            band=_b(i), units=units, units_out='erg/s/Hz') for i in ik],
             dtype=float)
         Lh = sfr[:,None] * Lline[None,:]
 
         if self.pf['pop_lum_per_sfr_off_wave'] != 0:
             Ms_obs = self.get_mstell_obs(z=z, Mh=tab_M)
-            Lh_c = self._get_lum_from_tab_multi(z, Ms_obs, waves=w, units=units)
+            if bands is None:
+                Lh_c = self._get_lum_from_tab_multi(z, Ms_obs, waves=w,
+                    units=units)
+            else:
+                Lh_c = self._get_lum_from_tab_multi(z, Ms_obs, bands=bk,
+                    units=units)
 
             fesc = np.ones_like(Lh_c)
             for j, i in enumerate(ik):
                 fesc[:,j] = self.get_fesc(z, Mh=tab_M, x=waves[i],
-                    band=None, units=units)
+                    band=_b(i), units=units)
 
             Lh = Lh_c * fesc + Lh
 
@@ -1395,8 +1413,14 @@ class GalaxyCohort(GalaxyAggregate):
         ##
         # Transmission (as in get_lum, which zeroes a wavelength if T == 0
         # for all halos).
-        T = self._get_transmission_multi(z, waves=w, units=units,
-            use_tabs=True) * np.ones_like(Lh)
+        # (with bands, get_transmission is evaluated at the band centre).
+        if bands is None:
+            T = self._get_transmission_multi(z, waves=w, units=units,
+                use_tabs=True) * np.ones_like(Lh)
+        else:
+            T = self._get_transmission_multi(z, bands=bk, units=units,
+                use_tabs=True) * np.ones_like(Lh)
+            
         allzero = np.all(T == 0, axis=0)
         Lh = Lh * T
         Lh[:,allzero] = 0
@@ -1422,21 +1446,29 @@ class GalaxyCohort(GalaxyAggregate):
                 wt = self._get_trapz_w(np.log(tab_M[s])) * focc[s] * fsurv[s]
                 Lh = self.halos.tab_dndlnm_sub[:,s] @ (Leff[s] * wt[:,None])
 
+        ##
+        # Band-integrated -> band-averaged (per Hz), last, as in get_lum.
+        if bands is not None:
+            Lh = Lh / get_dwave_or_equivalent(bk, units, 'erg/s/Hz')[:,0]
+
         lum[:,ik] = Lh
 
         return lum
 
-    def _get_rhoL_tab_multi(self, iz, waves):
+    def _get_rhoL_tab_multi(self, iz, waves, bands=None):
         """
         Luminosity density [erg/s/Hz/cMpc^3] at halo redshift
-        self.halos.tab_z[iz], for all `waves` [Angstroms]. These are the two
-        terms (rhoL1, rhoL2) interpolated between in get_emissivity. Cached,
-        since neighboring redshifts in get_tab_emissivity share them.
+        self.halos.tab_z[iz], for all `waves` [Angstroms] (band-averaged over
+        `bands`, if supplied). These are the two terms (rhoL1, rhoL2)
+        interpolated between in get_emissivity. Cached, since neighboring
+        redshifts in get_tab_emissivity share them.
         """
         if not hasattr(self, '_cache_rhoL_multi'):
             self._cache_rhoL_multi = {}
 
-        key = (int(iz), waves.size, hash(np.asarray(waves, dtype=float).tobytes()))
+        key = (int(iz), waves.size, hash(np.asarray(waves, dtype=float).tobytes()),
+            None if bands is None else
+            hash(np.ascontiguousarray(bands, dtype=float).tobytes()))
         if key in self._cache_rhoL_multi:
             return self._cache_rhoL_multi[key]
 
@@ -1446,7 +1478,7 @@ class GalaxyCohort(GalaxyAggregate):
             else np.exp(0.5 * self.pf['pop_scatter_sfh']**2)
         fo = 1. if self.is_satellite_pop else self.tab_focc[iz,:]
 
-        L = self._get_lum_mono_multi(z, waves)
+        L = self._get_lum_mono_multi(z, waves, bands=bands)
         ok = np.logical_and(self.halos.tab_M >= self.get_Mmin(z),
             self.halos.tab_M < self.get_Mmax(z))
 
@@ -1458,10 +1490,11 @@ class GalaxyCohort(GalaxyAggregate):
         self._cache_rhoL_multi[key] = rhoL
         return rhoL
 
-    def _get_emissivity_multi(self, z, waves):
+    def _get_emissivity_multi(self, z, waves, bands=None):
         """
         Same as looping `get_emissivity(z, x=wave, units='Ang',
-        units_out='erg/s/Hz')` over all `waves` [Angstroms]. Only valid when
+        units_out='erg/s/Hz')` over all `waves` [Angstroms] (or, if `bands`
++        is supplied, `band=bands[j]`, i.e., band-averaged). Only valid when
         `_can_use_emissivity_multi`.
 
         Returns array of shape (waves.size,), in erg/s/Hz/cMpc^3.
@@ -1476,8 +1509,8 @@ class GalaxyCohort(GalaxyAggregate):
         z1 = self.halos.tab_z[iz]
         z2 = self.halos.tab_z[iz+1]
 
-        rhoL1 = self._get_rhoL_tab_multi(iz, waves)
-        rhoL2 = self._get_rhoL_tab_multi(iz+1, waves)
+        rhoL1 = self._get_rhoL_tab_multi(iz, waves, bands=bands)
+        rhoL2 = self._get_rhoL_tab_multi(iz+1, waves, bands=bands)
 
         # Same special cases as get_emissivity, in the same order.
         both0 = (rhoL1 == 0) & (rhoL2 == 0)
@@ -2876,7 +2909,7 @@ class GalaxyCohort(GalaxyAggregate):
 
     def _get_transmission_multi(self, z, bands=None, units='Angstroms',
         use_tabs=True, include_dust_transmission=True, waves=None,
-        include_igm_transmission=True, waves=None):
+        include_igm_transmission=True):
         """
         Same as `get_transmission` evaluated for each element of `bands` (or
         `waves`, if supplied instead), but computing galaxy properties
