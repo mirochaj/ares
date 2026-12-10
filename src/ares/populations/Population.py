@@ -1328,8 +1328,17 @@ class Population(object):
                 Emin=E.min(), Emax=E.max(), E_user=E)
 
             assert np.all(dfreq > 0), "Negative delta nu's!"
+            
+            # Fast path: all photon energies at once (see GalaxyCohort).
+            use_multi = hasattr(self, '_can_use_emissivity_multi') \
+                and self._can_use_emissivity_multi()
 
             for ll in range(Nz):
+                if use_multi:
+                    pb.update(Nf * (ll + 1) - 1)
+                    _tot = self._get_emissivity_multi(z[ll], _waves)
+                    epsilon[ll,:] = _tot / H[ll] / (E * erg_per_ev)
+                    continue
                 for jj in range(Nf):
                     pb.update(jj + Nf * ll)
 
