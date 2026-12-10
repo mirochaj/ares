@@ -7495,8 +7495,15 @@ class GalaxyCohort(GalaxyAggregate):
             if prof is None:
                 prof = self.halos.get_u_nfw
         elif prof == 'delta':
-            prof = self._profile_delta
+            # Unity for all (Mh, k).
+            shape = self.halos.tab_M.shape + np.shape(k)
+            return np.ones(shape)
         elif prof == 'einasto':
+            # Lookup table below is evaluated one k at a time.
+            if np.ndim(k) > 0:
+                return np.stack([self.get_prof(z, _k_, prof=prof) for _k_ in k],
+                    axis=-1)
+            
             prof = self.halos.get_tab_u_einasto(halo_dt=self.pf['pop_prof_dt'],
                 halo_tmin=self.pf['pop_prof_tmin'], halo_dz=self.pf['pop_prof_dz'],
                 halo_dlogM=self.pf['pop_prof_dlogM'], halo_dlnk=self.pf['pop_prof_dlnk'])
@@ -7541,9 +7548,24 @@ class GalaxyCohort(GalaxyAggregate):
         if type(prof) in [FunctionType, MethodType]:
             uofk = np.abs([prof(z, M, k) for M in self.halos.tab_M])
         else:
+            # Linear interpolation in k of the (Mh, k) table at this z, done
+            # for all halo masses (and all `k`) at once. Same arithmetic as
+            # np.interp, including clamping beyond the table edges.
             iz = self.get_zindex(z)
-            uofk = np.abs([np.interp(k, self.halos.tab_k, prof[iz,iM,:]) \
-                for iM in np.arange(self.halos.tab_M.size)])
+            tab_k = self.halos.tab_k
+            tab = prof[iz]
+            kk = np.atleast_1d(np.asarray(k, dtype=float))
+
+            j = np.clip(np.searchsorted(tab_k, kk, side='right') - 1, 0,
+                tab_k.size - 2)
+            slope = (tab[:,j+1] - tab[:,j]) / (tab_k[j+1] - tab_k[j])
+            uofk = slope * (kk - tab_k[j]) + tab[:,j]
+            uofk = np.where(kk <= tab_k[0], tab[:,:1], uofk)
+            uofk = np.where(kk >= tab_k[-1], tab[:,-1:], uofk)
+            uofk = np.abs(uofk)
+
+            if np.ndim(k) == 0:
+                uofk = uofk[:,0]
             
         return uofk
     
@@ -7720,9 +7742,11 @@ class GalaxyCohort(GalaxyAggregate):
 
             # Recall that `tab_dndlnm_sub` is 2-D (Mh_cen, Mh_sat)
             # Hence the use of None in slices below.
-            dndlnm_2d = self.halos.tab_dndlnm[iz][:,None] \
-                       * self.halos.tab_dndlnm_sub[:,:] \
-                       * focc[None,:] * fsurv[None,:]
+            # Recall that `tab_dndlnm_sub` is 2-D (Mh_cen, Mh_sat), i.e.,
+            # the satellite abundance per central is
+            #   dndlnm_cen[:,None] * tab_dndlnm_sub * (focc * fsurv)[None,:]
+            # Integrals over either axis are done below as matrix-vector
+            # products, rather than building this 2-D array.
             
             # Implicit here is that satellite properties are independent
             # of central properties. In the future, may add an additional focc
@@ -7746,8 +7770,9 @@ class GalaxyCohort(GalaxyAggregate):
             elif (term == 0):
                 # Integrating along first axis (central Mh) yields the
                 # number of satellites as a function of Mh,sat globally.
-                dndlnm = np.trapezoid(dndlnm_2d, dx=self.halos.dlnm, axis=0)
-
+                dndlnm = ((self.halos.tab_dndlnm[iz] * self._tab_trapz_w_lnm)
+                    @ self.halos.tab_dndlnm_sub) * focc * fsurv
+                
                 if isnum:
                     dndlnm = dndlnm * _fsel[:,0]
 
@@ -7760,8 +7785,8 @@ class GalaxyCohort(GalaxyAggregate):
                 
                 # Integrating along the second axis (satellite Mh) yields the
                 # number of satellites in each central halo Mh,cen bin globally.
-                dndlnm = np.trapezoid(dndlnm_2d * _fsel[:,0][None,:], 
-                    dx=self.halos.dlnm, axis=1)
+                dndlnm = self.halos.tab_dndlnm[iz] * (self.halos.tab_dndlnm_sub
+                    @ (focc * fsurv * _fsel[:,0] * self._tab_trapz_w_lnm))
                 
                 # Maybe this is right for 1-h, but not 2-h?
                 # 2-h is tricky because we still want the number of satellites
@@ -7818,7 +7843,9 @@ class GalaxyCohort(GalaxyAggregate):
                 uofk = self.get_prof(z, k)
                 lum12 = lum1 * lum2 if total_sat else \
                     self.get_lum_eff(z, np.sqrt(lum1 * lum2), _fsel, moment=2)
-                f = dndlnm * lum12 * uofk**2
+                # uofk is (Mh,) for scalar k, (Mh, k) for array k
+                f = dndlnm * lum12
+                f = (f[:,None] if np.ndim(uofk) == 2 else f) * uofk**2
             elif term == 2:
                 # Note that for 2-h term, get_ps_kernel will get called
                 # separately twice, one for each wave
@@ -7910,9 +7937,6 @@ class GalaxyCohort(GalaxyAggregate):
                 # the integral to obtain <N> and L_eff.
                 focc = self.tab_focc[iz]
                 fsurv = self.tab_fsurv[iz]
-                dndlnm_pre = self.halos.tab_dndlnm[iz][:,None]  \
-                           * self.halos.tab_dndlnm_sub \
-                           * focc[None,:] * fsurv[None,:]
 
                 # Latent assumption here is that satellites are
                 # agnostic about their central -- eventually could
@@ -7925,8 +7949,8 @@ class GalaxyCohort(GalaxyAggregate):
                 # Here we're integrating over the m_sat dimension, leaving
                 # behind f = the luminosity-weighted number of satellites
                 # as a function of central halo mass.
-                f = np.trapezoid(dndlnm_pre[:,:] * lum[None,:], 
-                    dx=self.halos.dlnm, axis=1)
+                f = self.halos.tab_dndlnm[iz] * (self.halos.tab_dndlnm_sub
+                    @ (focc * fsurv * lum * self._tab_trapz_w_lnm))
                 
                 # Note here that we should integrate over Mmin->infnty
                 # for centrals: doesn't matter if central is selected or
@@ -8045,21 +8069,21 @@ class GalaxyCohort(GalaxyAggregate):
                         units_out='erg/s/Hz')
                     lum1 = self.get_lum_eff(z, lum1_m, _w1)
             else:
-                focc = self.tab_focc[iz]
-                fsurv = self.tab_fsurv[iz]
-                dndlnm_2d = self.halos.tab_dndlnm_sub \
-                           * focc[None,:] * fsurv[None,:]
+                # Satellites per central: integrals over Mh,sat of
+                # tab_dndlnm_sub * focc * fsurv * (stuff), done as
+                # matrix-vector products.
+                w_sat = self.tab_focc[iz] * self.tab_fsurv[iz] \
+                    * self._tab_trapz_w_lnm
                            
                 # Doesn't matter if central is selected!
                 # Hence a single _fsel1 factor (not _fsel1^2)
                 
                 if isnum1:
-                    dndlnm_2d = dndlnm_2d * _fsel1[:,0][None,:]
                     # Latent assumption here is that satellites are
                     # agnostic about their central -- eventually could
                     # add another focc factor.
                     # We integrate along Mh,sat
-                    lum1 = np.trapezoid(dndlnm_2d, dx=self.halos.dlnm, axis=1)
+                    lum1 = self.halos.tab_dndlnm_sub @ (w_sat * _fsel1[:,0])
                 else:
                     band1 = wave1 if type(wave1) not in numeric_types else None
                     lum1_m = self.get_lum(z, x=wave1, band=band1, units='Angstrom', 
@@ -8067,8 +8091,7 @@ class GalaxyCohort(GalaxyAggregate):
                     
                     lum1_eff = self.get_lum_eff(z, lum1_m, _fsel1)
 
-                    lum1 = np.trapezoid(dndlnm_2d[:,:] * lum1_eff[None,:], 
-                        dx=self.halos.dlnm, axis=1)
+                    lum1 = self.halos.tab_dndlnm_sub @ (w_sat * lum1_eff)
 
             # This will be a delta function for centrals and NFW for sats,
             # generally, though we do now have options to model resolved
@@ -8093,20 +8116,17 @@ class GalaxyCohort(GalaxyAggregate):
                     # `fsel1` values are > 0.
                     lum2 = pop2.get_lum_eff(z, lum2_m, _w2)
             else:
-                focc = pop2.tab_focc[iz]
-                fsurv = pop2.tab_fsurv[iz]
-                dndlnm_2d = self.halos.tab_dndlnm_sub \
-                           * focc[None,:] * fsurv[None,:]
+                w_sat = pop2.tab_focc[iz] * pop2.tab_fsurv[iz] \
+                    * self._tab_trapz_w_lnm
 
                 # If isnum2, we're doing galaxy/galaxy autos
                 if isnum2:                    
-                    dndlnm_2d *= _fsel2[:,0][None,:]
                     
                     # Latent assumption here is that satellites are
                     # agnostic about their central -- eventually could
                     # add another focc factor.
                     # We integrate along Mh,sat
-                    lum2 = np.trapezoid(dndlnm_2d, dx=self.halos.dlnm, axis=1)
+                    lum2 = self.halos.tab_dndlnm_sub @ (w_sat * _fsel2[:,0])
                 # Otherwise, galaxy/EBL cross
                 else:
                     
@@ -8118,16 +8138,20 @@ class GalaxyCohort(GalaxyAggregate):
                     # _fsel1 NOT hitting the intensity field.
                     lum2_eff = pop2.get_lum_eff(z, lum2_m, _fsel2)
 
-                    lum2 = np.trapezoid(dndlnm_2d[:,:] * lum2_eff[None,:], 
-                        dx=self.halos.dlnm, axis=1)
+                    lum2 = self.halos.tab_dndlnm_sub @ (w_sat * lum2_eff)
 
             uofk2 = pop2.get_prof(z, k)
 
-            # Final product
-            f = dndlnm * lum1 * uofk1 * lum2 * uofk2
+            # Final product. Profiles are (Mh,) for scalar k, (Mh, k) for
+            # array k, in which case other (Mh,) factors need a new axis.
+            if np.ndim(uofk1) == 2 or np.ndim(uofk2) == 2:
+                col = lambda a: a[:,None] if np.ndim(a) == 1 else a
+                f = col(dndlnm * lum1) * uofk1 * col(lum2) * uofk2
+            else:
+                f = dndlnm * lum1 * uofk1 * lum2 * uofk2
 
-        # Integrate over mass
-        return np.trapezoid(f, x=self.halos.tab_lnM)
+        # Integrate over mass (first axis)
+        return np.trapezoid(f, x=self.halos.tab_lnM, axis=0)
         
     def get_ps_2h(self, z, k, wave1, wave2, isnum1=0, isnum2=0, 
         fsel1=1, fsel2=1, pop2=None):
