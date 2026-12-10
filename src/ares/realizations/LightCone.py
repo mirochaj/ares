@@ -2030,7 +2030,7 @@ class LightCone(object): # pragma: no cover
 
             if dryrun:
                 print(f"# Dry run: would run catalog channel={channel}, "
-                    f"pop={popid}, z={zlayer}, logM={mlayer}"}")
+                    f"pop={popid}, z={zlayer}, logM={mlayer}")
                 continue
 
             # [deprecated `keep_layers`: per-layer catalogs used to be read
