@@ -204,6 +204,14 @@ class UniformBackground(object):
 
         Emin, Emax = pop.src.Emin, pop.src.Emax
 
+        # Optionally treat everything below the Lyman limit as one band, so
+        # photons emitted between Ly-a and the Lyman limit redshift freely
+        # (appropriate for an ionized IGM, e.g., the EBL at low z). Any IGM
+        # attenuation must then come from the emissivity (see
+        # GalaxyCohort._get_transmission_multi).
+        if (not pop.pf['pop_rte_sawtooth']) and (Emax <= E_LL):
+            return [(Emin, Emax)]
+
         return get_rte_segments(Emin, Emax)
 
     @property

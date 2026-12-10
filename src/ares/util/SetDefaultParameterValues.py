@@ -975,6 +975,9 @@ def PopulationParameters():
 
     "pop_solve_rte": False,
     "pop_lya_permeable": False,
+    # If False, don't split the RTE at Ly-a / Ly-n lines (no sawtooth):
+    # emission between Ly-a and the Lyman limit redshifts freely.
+    "pop_rte_sawtooth": True,
 
     # Pre-created splines
     "pop_fcoll": None,
