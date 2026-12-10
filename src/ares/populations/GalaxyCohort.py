@@ -8258,10 +8258,13 @@ class GalaxyCohort(GalaxyAggregate):
         assert type(scale[0]) in numeric_types
 
         ##
-        # Loop over scales of interest if given an array.
-        ps = np.zeros_like(scale)
+        # Loop over redshift, computing all scales at once: only the
+        # profiles and matter PS depend on k, so z-dependent quantities
+        # (luminosities, windows, satellite integrals) are computed once
+        # per redshift rather than once per (scale, redshift).
         id2 = pop2.id_num if pop2 is not None else self.id_num
-        pb = ProgressBar(scale.shape[0],
+        
+        pb = ProgressBar(zarr.size,
             use=use_pb and self.pf['progress_bar'],
             name=f'p(k,{name}; pop #{self.id_num} x pop#{id2})')
         pb.start()
@@ -8269,41 +8272,25 @@ class GalaxyCohort(GalaxyAggregate):
         if separate_terms:
             self._ps_obs_integrand_by_term = np.zeros((scale.size, zarr.size, 3))
 
-        for h, _scale_ in enumerate(scale):
-            integrand = np.zeros_like(zarr)
-            if separate_terms:
-                integrand_by_term = np.zeros((zarr.size, 3))
-
-            for i, z in enumerate(zarr):
-                if not zok[i]:
-                    continue
- 
-                result = self._get_ps_3d(z, _scale_,
-                    wave_obs1, wave_obs2, fsel1=fsel1, fsel2=fsel2,
-                    include_shot=include_shot,
-                    include_1h=include_1h, include_2h=include_2h,
-                    raw=raw, fsel12=fsel12,
-                    nebular_only=nebular_only, 
-                    pop2=pop2, separate_terms=separate_terms)
-                
-                if separate_terms:
-                    integrand_by_term[i,:] = result
-                    integrand[i] = np.sum(result)
-                else:
-                    integrand[i] = result
+        for i, z in enumerate(zarr):
+            if not zok[i]:
+                continue
+            result = self._get_ps_3d(z, scale,
+                wave_obs1, wave_obs2, fsel1=fsel1, fsel2=fsel2,
+                include_shot=include_shot,
+                include_1h=include_1h, include_2h=include_2h,
+                raw=raw, fsel12=fsel12,
+                nebular_only=nebular_only, 
+                pop2=pop2, separate_terms=separate_terms)
                                     
-            self._ps_obs_integrand[h,:] = integrand.copy()
-
             if separate_terms:
-                self._ps_obs_integrand_by_term[h,:,:] = integrand_by_term
-
-            #ps[h] = np.trapezoid(integrand[zok] * zarr[zok],
-            #        x=np.log(zarr[zok]))
-            #
-            ##ps[h] = integrate_with_subgrid_interp(
-            ##        zarr, integrand, zlo, zhi)
-            #        
-            #pb.update(h)
+                # result is (3 terms, scales)
+                self._ps_obs_integrand_by_term[:,i,:] = result.T
+                self._ps_obs_integrand[:,i] = np.sum(result, axis=0)
+            else:
+                self._ps_obs_integrand[:,i] = result
+ 
+            pb.update(i)
         pb.finish()
 
         if separate_terms:
@@ -8400,10 +8387,11 @@ class GalaxyCohort(GalaxyAggregate):
             ps_1h = np.zeros_like(k)
 
         ## 
-        # Done
+        # Done. Terms are scalars or arrays (one element per `scale`), and
+        # some terms are k-independent, so broadcast to a common shape.
         if separate_terms:
-            return np.array([ps_shot, ps_1h, ps_2h])
-        return ps3d
+            return np.array(np.broadcast_arrays(ps_shot, ps_1h, ps_2h))
+        return ps3d * np.ones_like(k)
     
     def get_xs_3d(self, scale, wave_obs, zg, scale_units='ell',
         isnum1=0, isnum2=1, 
@@ -8446,46 +8434,36 @@ class GalaxyCohort(GalaxyAggregate):
         if separate_terms:
             xs_obs_integrand_by_term = np.zeros((scale.size, zarr.size, 3))
 
-        pb = ProgressBar(scale.shape[0],
+        pb = ProgressBar(zarr.size,
             use=use_pb and self.pf['progress_bar'],
             name=f'p(k,{name})')
         pb.start()
 
-        for h, _scale_ in enumerate(scales):
+        # Loop over redshift, computing all scales at once (see get_ps_3d).
+        for i, z in enumerate(zarr):
+ 
+            if zok[i] == 0:
+                continue
 
-            integrand = np.zeros_like(zarr)
+            result = self._get_ps_3d(z, scales,
+                wave_obs, wave_obs2=wave_obs, 
+                isnum1=isnum1, isnum2=isnum2,
+                fsel1=fsel1, fsel2=fsel2, pop2=pop2,
+                separate_terms=separate_terms,
+                fsel12=fsel12,
+                **kwargs)
+            
             if separate_terms:
-                integrand_by_term = np.zeros((zarr.size, 3))
+                # result is (3 terms, scales) for each z
+                xs_obs_integrand_by_term[:,i,:] = result.T
+                xs_obs_integrand[:,i] = np.sum(result, axis=0)
+            else:
+                xs_obs_integrand[:,i] = result
 
-            for i, z in enumerate(zarr):
-
-                if zok[i] == 0:
-                    continue
-                                
-                result = self._get_ps_3d(z, _scale_,
-                    wave_obs, wave_obs2=wave_obs, 
-                    isnum1=isnum1, isnum2=isnum2,
-                    fsel1=fsel1, fsel2=fsel2, pop2=pop2,
-                    separate_terms=separate_terms,
-                    fsel12=fsel12,
-                    **kwargs)#, #raw=raw,
-                    #nebular_only=nebular_only, #prof=prof)
-
-                if separate_terms:
-                    integrand_by_term[i,:] = result
-                    integrand[i] = np.sum(result) # always one mode at a time
-                else:
-                    integrand[i] = result
-
-                if np.isnan(integrand[i]):
-                    raise ValueError("Got NaNs in our Limber integrand!")
-                    integrand[i] = 0
-
-            xs_obs_integrand[h,:] = integrand.copy()
-            if separate_terms:
-                xs_obs_integrand_by_term[h,:] = integrand_by_term
-                            
-            pb.update(h)
+            if np.any(np.isnan(xs_obs_integrand[:,i])):
+                raise ValueError("Got NaNs in our Limber integrand!")
+             
+            pb.update(i)
         pb.finish()
 
         if separate_terms:

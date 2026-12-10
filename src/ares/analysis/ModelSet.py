@@ -2172,7 +2172,7 @@ class ModelSet(BlobFactory):
             # Only derived blobs in this else block, yes?
             else:
 
-                if re.search("\[", self.prefix):
+                if '[' in self.prefix:
                     print("WARNING: filenames with brackets can cause problems for glob.")
                     print("       : replacing each occurence with '?'")
                     _pre = self.prefix.replace('[', '?').replace(']', '?')
