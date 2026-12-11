@@ -1134,28 +1134,16 @@ class LogNormal(LightCone): # pragma: no cover
             # Note that x, y, z are in cMpc / h units, not actual cMpc.
             # The values thus run from 0 to Lbox.
             # Note: at this stage, always centrals.
-            halos = self.get_halo_population(z=zmid[i], ze=(zlo, zhi),
-                logmlim=logmlim, verbose=verbose, popid=popid,
-                seed_mass=seed_kwargs['seed_mass'], 
-                seed_rho=seed_kwargs['seed_rho'], 
-                seed_pos=seed_kwargs['seed_pos'],
-                seed_occ=seed_kwargs['seed_occ'])
-            
-        
-            if (type(halos[0]) != np.ndarray) and (halos[0] is None):
+            # Centrals of this layer (of the parent population, if this is
+            # a satellite population) in (ra, dec, redshift, mass).
+            cen = self._get_centrals_in_layer(zmid[i], zlo, zhi, logmlim,
+                pid_par, seed_kwargs, verbose=verbose)
+
+            if cen is None:
                 ra = dec = red = mass = None
                 continue
 
-            if (halos[0].size == 0):
-                ra = dec = red = mass = None
-                continue
-
-            ##
-            # Convert to (ra, dec, redshift) coordinates.
-            # Note: the conversion from cMpc/h to cMpc occurs inside
-            # _get_catalog_from_coeval here:
-            _ra, _de, _red = self._get_catalog_from_coeval(halos, zlo=zlo, zhi=zhi)
-            _m = halos[-1]
+            _ra, _de, _red, _m = cen
 
             # Note that halos outside the specific FoV and redshift
             # range are filtered out at a higher level in LightCone.get_catalog
@@ -1212,10 +1200,8 @@ class LogNormal(LightCone): # pragma: no cover
 
             ct += 1
 
-            del _ra, _de, _red, halos, _m
-            if self.apply_rotations or self.apply_translations:
-                del _x, _x_, _y, _y_, _z, _z_, _m_
-
+            del _ra, _de, _red, halos, _m, cen
+            
             if satellites:
                 del ra_s, dec_s, red_s, mass_s, par_id
 
@@ -1229,6 +1215,68 @@ class LogNormal(LightCone): # pragma: no cover
 
         #self._cache_cats[(zmin, zmax, mmin)] = ra, dec, red, mass
         return ra, dec, red, mass, parents
+    
+    def _get_centrals_in_layer(self, z, zlo, zhi, logmlim, pid_par,
+        seed_kwargs, verbose=False):
+        """
+        Central halos of population `pid_par` in the co-eval layer spanning
+        `zlo` <= z < `zhi`, after the occupation fraction cut, in lightcone
+        coordinates.
+
+        Satellite populations are built on the centrals of their parent
+        population (e.g., '2a' and '3a' on pop 0), so cache these: otherwise
+        the occupation cut and coordinate conversion are redone, with
+        identical results, for the centrals and for each satellite
+        population.
+
+        Returns
+        -------
+        Tuple (ra, dec, redshift, mass), or None if the layer has no halos.
+        Arrays may be shared with the cache (read-only), so copy before
+        modifying them in place.
+        """
+
+        can_cache = self._can_cache_halos(occ=True)
+
+        # Everything the result depends on: the layer, mass range, seeds
+        # (as in get_halo_population), and the parent population, whose
+        # occupation fraction we apply.
+        key = ('centrals', int(pid_par), float(z), (float(zlo), float(zhi)),
+            tuple(float(v) for v in logmlim),
+            seed_kwargs['seed_mass'], seed_kwargs['seed_rho'],
+            seed_kwargs['seed_pos'], seed_kwargs['seed_occ'],
+            self.bias_model, self.randomise_in_cell)
+
+        if can_cache and (key in self._cache_lru):
+            cen = self._cache_get(key)
+            # Empty tuple marks a layer without halos.
+            return cen if len(cen) else None
+
+        # Contains (x, y, z, mass)
+        # Note that x, y, z are in cMpc / h units, not actual cMpc.
+        # The values thus run from 0 to Lbox.
+        halos = self.get_halo_population(z=z, ze=(zlo, zhi),
+            logmlim=logmlim, verbose=verbose, popid=pid_par,
+            seed_mass=seed_kwargs['seed_mass'],
+            seed_rho=seed_kwargs['seed_rho'],
+            seed_pos=seed_kwargs['seed_pos'],
+            seed_occ=seed_kwargs['seed_occ'])
+
+        if (halos[0] is None) or (halos[0].size == 0):
+            cen = ()
+        else:
+            ##
+            # Convert to (ra, dec, redshift) coordinates.
+            # Note: the conversion from cMpc/h to cMpc occurs inside
+            # _get_catalog_from_coeval here:
+            _ra, _de, _red = self._get_catalog_from_coeval(halos, zlo=zlo,
+                zhi=zhi)
+            cen = (_ra, _de, _red, halos[-1])
+
+        if can_cache:
+            self._cache_put(key, cen)
+
+        return cen if len(cen) else None
     
     def get_Nsats(self, Mh, logmmin_sats=10):
         """
