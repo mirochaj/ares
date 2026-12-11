@@ -614,8 +614,7 @@ class LogNormal(LightCone): # pragma: no cover
             n_exp = n * (1. + delta_x) * (self.dx / self.sim.cosm.h70)**3
 
             # Actual number after Poisson draw
-            np.random.seed(seed)
-            n_act = np.random.poisson(n_exp)
+            n_act = np.random.default_rng(seed).poisson(n_exp)
             del n_exp
 
             # Repeat position of each occupied voxel N times, one for each
@@ -683,11 +682,11 @@ class LogNormal(LightCone): # pragma: no cover
                     # Interpolate in z?
                     p0 = np.interp(z, [zgrid[iz], zgrid[iz+1]], [agrid[iz,iM], agrid[iz+1,iM]])
                 
-                
-
-
             else:
                 raise NotImplementedError(f'Unrecognized bias_model={_bias_model_}')
+
+            # Offset just to be different from `seed`
+            rng = np.random.default_rng(None if seed is None else seed + 941)
 
             if self.bias_within_bin:
                 pbar = ProgressBar(m.size, name=f"pos(m)", use=True)
@@ -707,8 +706,8 @@ class LogNormal(LightCone): # pragma: no cover
                     # doing this procedure in a few mass bins? In practice, we're
                     # generating mocks in narrow mass ranges (0.1-0.5 dex), so
                     # the mass range is already likely to be small.
-                    i = np.random.choice(ivox, p=P_of_rho,
-                        replace=self.bias_replacement)
+                    i = rng.choice(ivox, p=P_of_rho,
+                         replace=self.bias_replacement)
 
                     pos[h] = self._get_voxel_positions(i, vshape)
 
@@ -732,9 +731,8 @@ class LogNormal(LightCone): # pragma: no cover
                 # `ivox` contains the flattened coordinates of each pixel
                 # as does `P_of_rho`. Passing in `m.size` sets number of
                 # draws.
-                np.random.seed(seed + 941) # just to be different from `seed`
-                i = np.random.choice(ivox, p=P_of_rho,
-                    replace=self.bias_replacement, size=m.size)
+                i = rng.choice(ivox, p=P_of_rho,
+                     replace=self.bias_replacement, size=m.size)
 
                 pos = self._get_voxel_positions(i, vshape)
 
@@ -746,8 +744,8 @@ class LogNormal(LightCone): # pragma: no cover
             shape = N, self.dims
             # Shift relative to bin centers
             # (positions are cMpc/h not cMpc)
-            np.random.seed(seed + 1000)
-            pos += np.random.uniform(size=(np.sum(n_act), 3),
+            rng = np.random.default_rng(None if seed is None else seed + 1000)
+            pos += rng.uniform(size=(np.sum(n_act), 3),
                 low=-0.5*self.dx, high=0.5*self.dx)
 
         ##
@@ -820,8 +818,22 @@ class LogNormal(LightCone): # pragma: no cover
             # halo mass is needlessly slow and caching each one 
             # becomes heavy quickly.
 
-            if 'subhalos' in self._cache_subhalo_cdf:
-                logm, cdf_v_Mc = self._cache_subhalo_cdf['subhalos']
+            # Validated, trimmed CDF for this central mass bin
+            # from a previous call (only depends on iM and logmlim[0]).
+            key_prep = ('subhalos_prep', float(logmlim[0]), int(iM))
+
+            if key_prep in self._cache_subhalo_cdf:
+                logcdf, logm_s = self._cache_subhalo_cdf[key_prep]   
+                r = np.random.default_rng(seed).random(N)
+                mass = np.exp(np.interp(np.log(r), logcdf, logm_s,
+                    left=lnmlim[0], right=lnmlim[1]))
+                if np.any(np.log(mass) > lnmlim[1]):
+                    raise ValueError("Sampled mass outside range!")
+                return mass             
+            
+            key_sub = ('subhalos', float(logmlim[0]))
+            if key_sub in self._cache_subhalo_cdf:
+                logm, cdf_v_Mc = self._cache_subhalo_cdf[key_sub]
 
                 # Figure out cdf for Mc
                 # Going with nearest-neighbor for now -- should be plenty
@@ -829,38 +841,9 @@ class LogNormal(LightCone): # pragma: no cover
                 cdf = cdf_v_Mc[iM]
             else:
                 logm = self.halos.tab_lnM
-                cdf_v_Mc = np.zeros((self.halos.tab_M.size, self.halos.tab_M.size))
+                cdf_v_Mc = self._get_tab_subhalo_cdf(lnmlim[0])
 
-                # Note that for subhalos, logmlim[0] will always
-                # be equal to logmmin_sats, hence the if statement
-                # first in the following loop.
-
-                for i, _Mc_ in enumerate(self.halos.tab_M):
-                    if _Mc_ < 10**logmlim[0]:
-                        continue
-                    #if _Mc_ > 10**logmlim[1]:
-                    #    continue
-                    
-                    # Total number of subhalos from logmlim[0] up to 10**_Mc_
-                    ntot = integrate_with_subgrid_interp(
-                        logm, self.halos.tab_dndlnm_sub[i,:], 
-                        lnmlim[0], logm[i]
-                        )
-
-                    # Now compute for all masses up to _Mc_
-                    for j, _m_ in enumerate(self.halos.tab_M):
-                        if np.log10(_m_) < logmlim[0]:
-                            cdf_v_Mc[i,j] = 0
-                            continue
-                        if _m_ >= _Mc_:
-                            cdf_v_Mc[i,j:] = 1
-                            break
-
-                        cdf_v_Mc[i,j] = integrate_with_subgrid_interp(
-                            logm, self.halos.tab_dndlnm_sub[i,:], 
-                            lnmlim[0], logm[j]) / ntot
-
-                self._cache_subhalo_cdf['subhalos'] = logm, cdf_v_Mc
+                self._cache_subhalo_cdf[key_sub] = logm, cdf_v_Mc
                 cdf = cdf_v_Mc[iM]
 
         else:
@@ -927,10 +910,7 @@ class LogNormal(LightCone): # pragma: no cover
 
 
         # Assign halo masses according to HMF.
-        if seed is not None:
-            np.random.seed(seed)
-
-        r = np.random.rand(N)
+        r = np.random.default_rng(seed).random(N)
 
         # Should we shrink the range to remove (potentially) 
         # many zeros (on the left) and ones (on the right)?
@@ -943,6 +923,9 @@ class LogNormal(LightCone): # pragma: no cover
             hi = np.argwhere(cdf == 1).min()
         else:
             hi = cdf.size - 1
+
+        if subhalos:
+            self._cache_subhalo_cdf[key_prep] = np.log(cdf[lo:hi]), logm[lo:hi]
         
         # We cap at `hi` rather than `hi+1` to avoid small numerical 
         # errors resulting in masses > lnmlim[1]
@@ -972,19 +955,19 @@ class LogNormal(LightCone): # pragma: no cover
         ellipticity = 1 - b / a).
         """
         # Uniform for now.
-        np.random.seed(seed)
+        rng = np.random.default_rng(seed)
 
         # Sersic indices and position angles
-        nsers = np.random.random(size=num) * 5.9 + 0.3
-        pa = np.random.random(size=num) * 360
+        nsers = rng.random(size=num) * 5.9 + 0.3
+        pa = rng.random(size=num) * 360
 
         # Ellipticity = 1 - b/a
-        ellip = np.random.random(size=num)
+        ellip = rng.random(size=num)
 
         return nsers, pa, ellip
 
     def get_catalog_halos(self, zlim=None, logmlim=(11,15), popid=0, verbose=True,
-        satellites=False, logmmin_sats=10, layer_id=None):
+        satellites=False, logmmin_sats=10, layer_id=None, fov=None):
         """
         Get a halo catalog in (RA, DEC, redshift) coordinates.
 
@@ -1003,16 +986,26 @@ class LogNormal(LightCone): # pragma: no cover
 
                 10**logmlim[0] <= Mh/Msun 10**logmlim[1]
 
+        fov : int, float, None
+            Field of view [deg]. Only used for satellites: if provided,
+            satellites are only generated for centrals within the field (plus
+            the largest satellite offset) and at z < self.zlim[1], since
+            other satellites can't end up in catalogs or maps. Results for
+            the remaining centrals are unchanged.
+
         Returns
         -------
         A tuple containing (ra, dec, redshift, halo mass).
 
         """
 
+        if not satellites:
+            fov = None
+
         if not self._can_cache_halos(occ=True, sats=satellites):
             return self._make_catalog_halos(zlim=zlim, logmlim=logmlim,
                 popid=popid, verbose=verbose, satellites=satellites,
-                logmmin_sats=logmmin_sats, layer_id=layer_id)
+                logmmin_sats=logmmin_sats, layer_id=layer_id, fov=fov)
 
         _zlim = self.zlim if zlim is None else zlim
         if isinstance(layer_id, (int, np.integer)):
@@ -1027,19 +1020,22 @@ class LogNormal(LightCone): # pragma: no cover
             None if layer_id is None else tuple(int(v) for v in layer_id),
             None if _lm_run is None else tuple(float(v) for v in _lm_run),
             getattr(self, '_dlogm_run', None),
-            self.distribute_sats_spatially, self._master_seeds)
+            self.distribute_sats_spatially, self._master_seeds,
+                None if fov is None else (float(fov), tuple(self.fxy),
+                float(self.zlim[1])))
 
         cat = self._cache_get(key)
         if cat is None:
             cat = self._cache_put(key, self._make_catalog_halos(zlim=zlim,
                 logmlim=logmlim, popid=popid, verbose=verbose,
                 satellites=satellites, logmmin_sats=logmmin_sats,
-                layer_id=layer_id))
+                layer_id=layer_id, fov=fov))
 
         return tuple(None if v is None else v.copy() for v in cat)
 
     def _make_catalog_halos(self, zlim=None, logmlim=(11,15), popid=0,
-        verbose=True, satellites=False, logmmin_sats=10, layer_id=None):
+        verbose=True, satellites=False, logmmin_sats=10, layer_id=None,
+        fov=None):
         """
         Get a halo catalog in (RA, DEC, redshift) coordinates.
 
@@ -1167,9 +1163,26 @@ class LogNormal(LightCone): # pragma: no cover
             ##
             # For satellites: one more step before moving to next layer.
             if satellites:
+                # Only centrals whose satellites can end up in the field
+                # (LightCone discards the rest): inside the FoV plus the
+                # largest satellite offset, and at z < zmax.
+                if fov is None:
+                    cen_ok = None
+                else:
+                    if self.distribute_sats_spatially:
+                        margin = self.halos.tab_R_nfw.max() \
+                            / self.sim.cosm.get_length_comoving_from_angle(
+                                _red, 60.)
+                    else:
+                        margin = 0.
+                    cen_ok = np.logical_and(
+                        np.abs(_ra - self.fxy[0]) < fov / 2. + margin,
+                        np.abs(_de - self.fxy[1]) < fov / 2. + margin)
+                    cen_ok = np.logical_and(cen_ok, _red < self.zlim[1])
+
                 ra_s, dec_s, red_s, mass_s, par_id = \
                     self.get_catalog_subhalos(_ra, _de, _red, _m,
-                        popid=popid, logmmin_sats=logmmin_sats,
+                        popid=popid, logmmin_sats=logmmin_sats, cen_ok=cen_ok,
                         # Modify the seed for sats by parent
                         seed=seed_kwargs['seed_sats'] // (pid_par + 1), 
                         layer_id=layer_id,
@@ -1255,7 +1268,8 @@ class LogNormal(LightCone): # pragma: no cover
         return np.interp(np.log10(Mh), np.log10(self.halos.tab_M), Nsats) 
 
     def get_catalog_subhalos(self, ra_c, dec_c, red_c, mass_c, popid,
-        logmmin_sats=10, seed=None, distribute_in_space=True, layer_id=None):
+        logmmin_sats=10, seed=None, distribute_in_space=True, layer_id=None,
+        cen_ok=None):
         """
         Get a catalog of satellite galaxies for input central catalog.
 
@@ -1288,158 +1302,196 @@ class LogNormal(LightCone): # pragma: no cover
         ##
         # All we're going to do is randomly distribute satellites in
         # mass according to the subhalo mass function and in space
-        # using an NFW profile.
+        # using an NFW profile. Everything is drawn as arrays from a single
+        # random stream per (seed, layer, parent population).
 
-        # Expected number of subhalos vs. central halo mass.
-        # Just need to do this once per `logmlim`.
-        Nexp = self.get_Nsats(mass_c, logmmin_sats=logmmin_sats)
-
-        # Array of radial separations [cMpc]
-        d = self.sim.halos.tab_R_nfw
-
-        ##
-        # Just loop to start. Could truncate based on where expected
-        # number of satellites is effectively zero.
         Nc = len(mass_c)
-        log10Mc = np.log10(mass_c)
-
-        ##
-        # Reproducibility is important.
-        # Make seeds for halo position and mass sampling.
-        # Note that this is done in a slightly different way from centrals.
-        # Instead of providing seeds for everything by hand, we use one seed
-        # to deterministically create seeds for the masses and positions
-        # of all subhalos for each central.
-        if layer_id is not None:
-            ss_num = np.random.SeedSequence(entropy=seed, spawn_key=layer_id)
-            # Generate the random seeds we need in one shot and then split
-            # into pieces
-            seeds_all = ss_num.generate_state(Nc*4*2)
-        else:
-            np.random.seed(seed)
-            seeds_all = np.random.randint(0, 2**32, size=Nc*4*2)
-        
-        _seeds_num, _seeds_pos, _seeds_mass, _seeds_occ = \
-            np.array_split(seeds_all, 4)
-        
+        mmin_sats = 10**logmmin_sats
+ 
         # Further split each array by the potential subhalo populations
         # we allow. 
         # Note that subhalos that share parents should draw
         # from the same seeds to make sure that occupation is 100% in total.
         seed_index = 0 if popid[1] == 'a' else 1
+        layer = () if layer_id is None else \
+            tuple(int(_i) for _i in np.atleast_1d(layer_id))
+        rng = np.random.default_rng(np.random.SeedSequence(entropy=seed,
+            spawn_key=layer + (seed_index,)))
 
-        seeds_num = np.array_split(_seeds_num, 2)[seed_index]
-        seeds_pos = np.array_split(_seeds_pos, 2)[seed_index]
-        seeds_mass = np.array_split(_seeds_mass, 2)[seed_index]
-        seeds_occ = np.array_split(_seeds_occ, 2)[seed_index]
-        
-        # Do we really need a new seed for each central?
-        # It is surprisingly expensive to call np.seed on each iteration
+        # Expected and actual number of subhalos for each central.
+        # Drawn for all centrals (not just `cen_ok`) so that satellites of a
+        # given central don't depend on the field of view.
+        Nexp = self.get_Nsats(mass_c, logmmin_sats=logmmin_sats)
+        Nexp[mass_c < mmin_sats] = 0
+        nsat = rng.poisson(Nexp)
 
-        # Determine closest mass and redshift bins for projected density profile
-        iM = np.searchsorted(self.halos.tab_M_e, mass_c,
-            side='right') - 1
-        iz = np.searchsorted(self.halos.tab_z, red_c,
-            side='right') - 1
-        
-        mpc_per_deg = \
-            self.sim.cosm.get_length_comoving_from_angle(red_c, 60.)
+        # One uniform deviate each for mass, occupation, radius, polar and
+        # azimuthal angle, for every satellite of every central.
+        u = rng.random((5, nsat.sum()))
 
-        mmin_sats = 10**logmmin_sats
+        # Index of parent for each satellite
+        par = np.repeat(np.arange(Nc), nsat)
 
-        ra = []
-        dec = []
-        red = []
-        mass = []
-        par_id = []
-        for i in range(Nc):
+        # Discard satellites of centrals we don't need.
+        if cen_ok is not None:
+            keep = cen_ok[par]
+            par = par[keep]
+            u = u[:,keep]
 
-            # Skip case where central halo mass is less than 
-            # the subhalo mass range being considered
-            if mass_c[i] < mmin_sats:
-                continue
+        empty = np.array([], dtype=float)
+        if par.size == 0:
+            return empty, empty, empty, empty, np.array([], dtype=np.int64)
 
-            # Can be a float, for small halos this number is < 1 and that's OK.
-            Nsat_exp = Nexp[i]
+        u_m, u_occ, u_r, u_mu, u_th = u
 
-            # Poisson random draw to determine actual number of subhalos,
-            # given expected number.
-            np.random.seed(seeds_num[i])
-            Nsat_act_tot = np.random.poisson(Nsat_exp)
+        # Closest central mass bin, for subhalo mass CDFs
+        iM = np.searchsorted(self.halos.tab_M_e, mass_c, side='right') - 1
+ 
+        ##
+        # Masses: inverse-CDF sampling of the subhalo MF, one central mass
+        # bin at a time.
+        iM_s = iM[par]
+        lnMc = np.log(mass_c[par])
+        lnm = np.empty(par.size)
+        for k, sel in self._get_groups(iM_s):
+            logcdf, logm_s = self._get_subhalo_cdf_prep(k, logmmin_sats)
+            lnm[sel] = np.interp(np.log(u_m[sel]), logcdf, logm_s,
+                left=np.log(mmin_sats), right=np.inf)
+            
+        # Beyond the last tabulated CDF point: mass of central
+        lnm = np.where(np.isinf(lnm), lnMc, lnm)
+        if np.any(lnm > lnMc):
+            raise ValueError("Sampled mass outside range!")
+     
+        mass = np.exp(lnm)
 
-            # Can move on if we didn't get any
-            if Nsat_act_tot == 0:
-                continue
-
-            # Outsources sampling over sub-halo MF
-            _m = self.get_halo_masses(red_c[i], Nsat_act_tot,
-                logmlim=(logmmin_sats, log10Mc[i]), seed=seeds_mass[i],
-                subhalos=True, Mc=mass_c[i], iz=iz[i], iM=iM[i])
-
-            ##
-            # Apply occupation fraction
-            _x, _y, _z, _m = self._filter_by_focc((None, None, None, _m),
-                red_c[i], seeds_occ[i], popid)
-
-            if _m is None:
-                continue
-
-            Nsat_act = len(_m)
-
-            #if mass_c[i] < 1e11:
-            #    if (Nsat_exp < 1) and (Nsat_act_tot > 3 or Nsat_act > 3):
-            #        print(popid, np.log10(mass_c[i]), Nsat_exp, Nsat_act_tot, Nsat_act)
-    #
-            #    if (Nsat_act > 10):
-            #        print(popid, np.log10(mass_c[i]), Nsat_exp, Nsat_act_tot, Nsat_act)
-            #        input('<enter>')
-
-            mass.extend(list(_m))
-
-            ##
-            # Now, do positions. Do in 2-D or 3-D?
-            if distribute_in_space:
-
-                cdf = self.halos.tab_Sigma_nfw_cdf[iz[i],iM[i],:]
-
-                np.random.seed(seeds_pos[i])
-                r = np.random.rand(Nsat_act)
-
-                # Radial displacement of all satellites in cMpc
-                r_proj_mpc = np.exp(np.interp(r, cdf, np.log(d)))
-                #r_proj_mpc = np.exp(_interp_linear(r, cdf, np.log(d)))
-
-                r_proj_deg = r_proj_mpc / mpc_per_deg[i]
-
-                # Need to turn into RA and DEC
-                # Randomly choose an angle
-                theta = np.random.rand(Nsat_act) * 2 * np.pi
-
-                # Then convert to x and y displacements
-                x_deg = np.cos(theta) * r_proj_deg
-                y_deg = np.sin(theta) * r_proj_deg
-
+        ##
+        # Apply occupation fraction
+        pid_focc = self.sim.pops[pid].pf['pop_focc']
+        if pid_focc == 0:
+            return empty, empty, empty, empty, np.array([], dtype=np.int64)
+        elif pid_focc == 1:
+            ok = np.ones(par.size, dtype=bool)
+        else:
+            focc = self.sim.pops[pid].get_focc(z=red_c[par], Mh=mass)
+            if pid % 2 == 0:
+                ok = u_occ < focc
             else:
-                x_deg = y_deg = 0
+                ok = u_occ >= 1 - focc
+
+        par = par[ok]
+        mass = mass[ok]
+ 
+        ##
+        # Now, do positions. 
+        if distribute_in_space:
+            mpc_per_deg = \
+                self.sim.cosm.get_length_comoving_from_angle(red_c, 60.)
+ 
+            # Host concentration and virial radius [cMpc] for each satellite
+            Mc_s = mass_c[par]
+            con = self.halos.get_concentration(red_c[par], Mc_s)
+            rvir = self.halos.get_Rvir_from_Mh(Mc_s)
+
+            # 3-D distance from host, distributed like the mass of an NFW
+            # profile truncated at rvir.
+            r_3d = rvir * self.halos.get_nfw_radius_from_cdf(u_r[ok], con)
+
+            # Isotropic orientation: project onto the sky. mu = cos(polar
+            # angle w.r.t. line of sight).
+            mu = 2. * u_mu[ok] - 1.
+            r_proj_deg = r_3d * np.sqrt(1. - mu**2) / mpc_per_deg[par]
+
+            # Randomly choose an angle, convert to x and y displacements
+            theta = u_th[ok] * 2 * np.pi
+            x_deg = np.cos(theta) * r_proj_deg
+            y_deg = np.sin(theta) * r_proj_deg
+ 
+        else:
+            x_deg = y_deg = 0
+
+        ra = ra_c[par] + x_deg
+        dec = dec_c[par] + y_deg
+ 
+        ##
+        # Make some dynamical argument to shift redshifts?
+        # Someday, sure. For now, just put at same exact z as central.
+        red = red_c[par]
+
+        return ra, dec, red, mass, par.astype(np.int64)
+    
+    def _get_tab_subhalo_cdf(self, lnmmin):
+        """
+        CDF of subhalo masses, from exp(lnmmin) up to each tabulated mass,
+        for all tabulated central masses. Shape (central mass, subhalo mass).
 
             # Save progress
             ra.extend(list(ra_c[i] + x_deg))
             dec.extend(list(dec_c[i] + y_deg))
+        Equivalent to integrate_with_subgrid_interp (trapezoid + linear
+        correction at the lower bound) for each element, but done as one
+        cumulative integral per row.
+        """
+        lnM = self.halos.tab_lnM
+        Y = self.halos.tab_dndlnm_sub
+        NM = lnM.size
 
-            ##
-            # Make some dynamical argument to shift redshifts?
-            # Someday, sure. For now, just put at same exact z as central.
-            red.extend([red_c[i]] * Nsat_act)
+        cdf = np.zeros((NM, NM))
 
-            # Save index for the parent halo.
-            par_id.extend([i] * Nsat_act)
+        # First grid point at or above the lower limit
+        j0 = np.searchsorted(lnM, lnmmin)
+        if j0 >= NM:
+            return cdf
 
-        #
-        #pbar.finish()
+        # Insert the lower limit as a grid point, linearly interpolating
+        # the integrand there.
+        if j0 > 0:
+            w = (lnmmin - lnM[j0-1]) / (lnM[j0] - lnM[j0-1])
+            y0 = Y[:,j0-1] + w * (Y[:,j0] - Y[:,j0-1])
+            x0 = lnmmin
+        else:
+            y0, x0 = Y[:,0], lnM[0]
 
-        return np.array(ra), np.array(dec), np.array(red), np.array(mass), \
-            np.array(par_id, dtype=np.int64)
+        xs = np.concatenate(([x0], lnM[j0:]))
+        ys = np.concatenate((y0[:,None], Y[:,j0:]), axis=1)
 
+        # Number of subhalos between exp(lnmmin) and each lnM[j], j >= j0
+        cum = cumulative_trapezoid(ys, x=xs, axis=1, initial=0)[:,1:]
+
+        # Normalize by total number up to the central mass, i.e., j = i.
+        rows = np.arange(j0, NM)
+        ntot = cum[rows,rows-j0]
+        with np.errstate(divide='ignore', invalid='ignore'):
+            cdf[j0:,j0:] = cum[j0:] / ntot[:,None]
+
+        # Subhalos can't be more massive than their central
+        cdf[np.arange(NM)[None,:] >= np.arange(NM)[:,None]] = 1
+        cdf[:j0] = 0
+
+        return cdf
+
+    @staticmethod
+    def _get_groups(keys):
+        """
+        Yield (key, indices) for each unique value in integer array `keys`.
+        """
+        order = np.argsort(keys, kind='stable')
+        uniq, start = np.unique(keys[order], return_index=True)
+        for k, sel in zip(uniq, np.split(order, start[1:])):
+            yield k, sel
+
+    def _get_subhalo_cdf_prep(self, iM, logmmin_sats):
+        """
+        Return (log CDF, log mass) used to sample subhalo masses for centrals
+        in mass bin `iM`. Built (and cached) by `get_halo_masses`.
+        """
+        key_prep = ('subhalos_prep', float(logmmin_sats), int(iM))
+        if key_prep not in self._cache_subhalo_cdf:
+            self.get_halo_masses(None, 0,
+                logmlim=(logmmin_sats, np.log10(self.halos.tab_M[iM])),
+                subhalos=True, iM=iM)
+        return self._cache_subhalo_cdf[key_prep]
+    
     def _get_catalog_from_coeval(self, halos, zlo, zhi):
         """
         Make a catalog in lightcone coordinates (RA, DEC, redshift).
@@ -1518,9 +1570,7 @@ class LogNormal(LightCone): # pragma: no cover
             focc = r = ok = None
         else:
 
-            np.random.seed(seed_occ)
-            
-            r = np.random.rand(N)
+            r = np.random.default_rng(seed_occ).random(N)
             focc = self.sim.pops[pid].get_focc(z=z, Mh=mass)
             
             ok = np.zeros(N, dtype=bool)

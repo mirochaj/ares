@@ -2370,7 +2370,10 @@ class GalaxyCohort(GalaxyAggregate):
             return bins, func(z=z, MUV=bins)
         
         # Fast path: evaluate the LF directly at the requested magnitudes.
-        if (bins is not None) and (mag_cen is None) and (selection_criteria is None):
+        has_scatter = (self.pf['pop_scatter_sfh'] > 0) \
+            or (self.pf['pop_scatter_sfr'] > 0)
+        if (bins is not None) and (mag_cen is None) \
+            and has_scatter and (selection_criteria is None):
             return self._get_lf_mags_at_bins(z, bins, x=x, band=band,
                 use_tabs=use_tabs, units=units, window=window,
                 absolute=absolute, cam=cam, filters=filters, dlam=dlam)
@@ -2732,9 +2735,22 @@ class GalaxyCohort(GalaxyAggregate):
             Lh_c = self._get_lum_from_tab_multi(z, Ms_obs, bands, units=units)
 
             fesc = np.ones_like(Lh_c)
-            for j, i in enumerate(ik):
-                fesc[:,j] = self.get_fesc(z, Mh=tab_M, x=waves[i],
-                    band=band[i], units=units)
+            if self.pf['pop_fesc'] != 1:
+                if not hasattr(self, '_fesc_bname_cache'):
+                    self._fesc_bname_cache = {}
+                key = (units, np.asarray(band)[ik].tobytes())
+                if key not in self._fesc_bname_cache:
+                    self._fesc_bname_cache[key] = np.array(
+                        [self.src.get_band_name(x=waves[i], band=band[i],
+                        units=units) for i in ik])
+                
+                bname = self._fesc_bname_cache[key]
+                for name, func in (('LyC', self.get_fesc_UV),
+                    ('LW', self.get_fesc_LW)):
+                    sel = bname == name
+                    if np.any(sel):
+                        f = np.asarray(func(z, tab_M), dtype=float)
+                        fesc[:,sel] = f[:,None] if f.ndim else f
 
             Lh = Lh_c * fesc + Lh_l
 
@@ -2873,8 +2889,10 @@ class GalaxyCohort(GalaxyAggregate):
             # Bands narrower than the table spacing (as in _get_lum_from_tab)
             same = iw1 == iw2
             if np.any(same):
-                lum[:,:,same] = sub[:,:,iw1[same]] \
-                    * np.abs(np.diff(_band[same], axis=1))[:,0]
+                # Table is per Hz, so multiply by the band width in Hz.
+                # (recall that _band is in Ang)
+                lum[:,:,same] = sub[:,:,iw1[same]] * c * 1e8 \
+                    *np.abs(1. / _band[same,0] - 1. / _band[same,1])
 
         # Interpolate in log10(Ms), reproducing np.interp(left=0, right=0)
         # for all bands at once.
@@ -3927,7 +3945,8 @@ class GalaxyCohort(GalaxyAggregate):
             # Would be nice to use integrate_with_subgrid_interp
             # but haven't generalized beyond 1-D
             if iw1 == iw2:
-                lum = ltab[rows,:,iw1] * abs(np.diff(_band))
+                lum = ltab[rows,:,iw1] * c * 1e8 \
+                    * abs(1. / _band[0] - 1. / _band[1])
             else:
                 # Only integrate the redshift rows we actually need (ilo,ilo+1)
                 lum = np.trapezoid(ltab[rows,:,iw1:iw2+1], x=-freqs[iw1:iw2+1],
@@ -5658,7 +5677,7 @@ class GalaxyCohort(GalaxyAggregate):
 
                     return lum, phi
 
-                if np.all(dL > 0):
+                if np.all(dL > 0) and (larr is None):
                     xx = mu = np.log(Lh)
 
                     # This is the selection function on (maybe) new `Lh` grid 

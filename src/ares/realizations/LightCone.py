@@ -549,10 +549,10 @@ class LightCone(object): # pragma: no cover
         zlo, zhi = zlim
         zsub_lo = 1 * zlo
 
-        if seed is None:
-            np.random.seed(seed)
-        elif np.isfinite(seed):
-            np.random.seed(seed)
+        # Non-finite seed -> fresh entropy, same as seed=None.
+        if (seed is not None) and (not np.isfinite(seed)):
+            seed = None
+        rng = np.random.default_rng(seed)
 
         # Check for str channel, e.g., wise_W1, euclidf_J, sdss_r, etc.
         if (type(channel) == str) and channel.lower() in known_lines:
@@ -649,7 +649,7 @@ class LightCone(object): # pragma: no cover
             sigma = self.sim.pops[pid].pf['pop_scatter_sfh']
             if sigma > 0:
                 # One value for each halo
-                lognoise = np.random.normal(scale=sigma, size=_flux_.shape[0])
+                lognoise = rng.normal(scale=sigma, size=_flux_.shape[0])
 
                 if is_photometry:
                     _flux_ = _flux_ * np.exp(lognoise)[:,None]
@@ -776,7 +776,7 @@ class LightCone(object): # pragma: no cover
         # Note: the size is defined as the stellar half-light radius.
 
         # Uniform for now.
-        np.random.seed(seed_kw['seed_profile'])
+        rng = np.random.default_rng(seed_kw['seed_profile'])
 
         # Sersic indices and position angles
         pop_s = 'sfg' if self.pops[pid].is_star_forming else 'qg'
@@ -806,7 +806,7 @@ class LightCone(object): # pragma: no cover
         ba_t_hi = (ba_trunc_hi - ba_loc) / ba_scale
 
         rv_ba = truncnorm(ba_t_lo, ba_t_hi, loc=ba_loc, scale=ba_scale)
-        b_over_a = rv_ba.rvs(size=Rkpc.size)
+        b_over_a = rv_ba.rvs(size=Rkpc.size, random_state=rng)
 
         # Now Sersic indices
         n_loc, n_scale = self.profile_info[f'{pop_s}_n'][key]
@@ -817,12 +817,12 @@ class LightCone(object): # pragma: no cover
         n_t_hi = (n_trunc_hi - n_loc) / n_scale
 
         rv_n = truncnorm(n_t_lo, n_t_hi, loc=n_loc, scale=n_scale)
-        nsers = rv_n.rvs(size=Rkpc.size)
+        nsers = rv_n.rvs(size=Rkpc.size, random_state=rng)
 
         # Ellipticity = 1 - b/a
         ellip = 1 - b_over_a
 
-        pa = np.random.random(size=Rkpc.size) * 360
+        pa = rng.random(size=Rkpc.size) * 360
 
         return R_sec, nsers, ellip, pa
 
@@ -1005,6 +1005,8 @@ class LightCone(object): # pragma: no cover
 
         ilayer, mlayer = self._get_chunk_id(zlim, logmlim)
 
+        self._logmmin_sats_run = logmmin_sats
+
         # Figure out the edges of the domain in RA and DEC (degrees)
         # Pixel coordinates
         ra_e, ra_c, dec_e, dec_c = self.get_pixels(fov, pix=pix)
@@ -1065,7 +1067,7 @@ class LightCone(object): # pragma: no cover
             ra, dec, red, Mh, parents = self.get_catalog_halos(
                 zlim=(zlo, zhi), logmlim=logmlim, popid=popid, verbose=verbose,
                 satellites=is_sat,
-                logmmin_sats=logmmin_sats, layer_id=(ilayer, mlayer))
+                logmmin_sats=logmmin_sats, layer_id=(ilayer, mlayer), fov=fov)
 
             # Could be empty layers for very massive halos and/or early times.
             if ra is None:
@@ -1831,22 +1833,14 @@ class LightCone(object): # pragma: no cover
 
         """
 
-        ids_in = np.arange(ok.size, dtype=np.int64)
-        ids_out = []
+        # Pairs of (index before filtering, index after filtering) for
+        # all entries with ok == True.
+        ids = np.flatnonzero(ok).astype(np.int64)
+        if ids.size == 0:
+            return np.array([], dtype=np.int64)
 
-        ct = 0
-        for id in ids_in:
-            if ok[id]:
-                ids_out.append((id, ct))
-            else:
-                continue
-
-            ct += 1
-
-        ids_out = np.array(ids_out, dtype=np.int64)
-
-        return ids_out
-
+        return np.stack([ids, np.arange(ids.size, dtype=np.int64)], axis=1)
+ 
     def _refresh_sat_ids(self, ids_in, ids_out, parents_in):
         """
         Initially we record the parent ID of satellites as the index of the
@@ -1872,20 +1866,21 @@ class LightCone(object): # pragma: no cover
         number of halos are filtered out by the FoV cut.
         """
 
-        p_out = []
-        cen_ok = []
-        for i, p_in in enumerate(parents_in):
-            # Means that the parent of this satellite ended up outside the FoV
-            if p_in not in ids_in:
-                cen_ok.append(0)
-                continue
+        parents_in = np.asarray(parents_in, dtype=np.int64)
+        ids_in = np.asarray(ids_in, dtype=np.int64)
+        if parents_in.size == 0:
+            return np.array([], dtype=np.int64), np.array([], dtype=int)
+ 
+        # Lookup table: original central index -> new index (-1 if the
+        # central was filtered out by the FoV cut).
+        n = max(parents_in.max(), ids_in.max() if ids_in.size else -1) + 1
+        new_index = np.full(n, -1, dtype=np.int64)
+        new_index[ids_in] = ids_out
+ 
+        p = new_index[parents_in]
+        cen_ok = (p >= 0).astype(int)
 
-            i_out = np.argwhere(p_in == ids_in).squeeze()
-            new_id = ids_out[i_out]
-            p_out.append(new_id)
-            cen_ok.append(1)
-
-        return np.array(p_out, dtype=np.int64), np.array(cen_ok)
+        return p[cen_ok == 1], cen_ok
 
     def generate_cats(self, fov, channels, logmlim, dlogm=1, zlim=None,
         dlam=20, path='.', channel_names=None,
@@ -1919,6 +1914,7 @@ class LightCone(object): # pragma: no cover
         # to figure out an appropriate random number sequence.
         self._logmlim_run = logmlim
         self._dlogm_run = dlogm
+        self._logmmin_sats_run = logmmin_sats
 
         # Create root directory if it doesn't already exist.
         self.build_directory_structure(fov, dryrun=False)
@@ -2061,7 +2057,7 @@ class LightCone(object): # pragma: no cover
                         self.get_catalog_halos(zlim=zlayer,
                         logmlim=mlayer, popid=popid, verbose=verbose,
                         satellites=self.sim.pops[pid].is_satellite_pop,
-                        logmmin_sats=logmmin_sats, layer_id=(iz, im))
+                        logmmin_sats=logmmin_sats, layer_id=(iz, im), fov=fov)
     
                 # Should be able to cache this, no? Just until we get
                 # to the next redshift and/or mass bin?
@@ -3472,7 +3468,7 @@ class LightCone(object): # pragma: no cover
             'bias_model', 'bias_params', 'bias_replacement', 'bias_within_bin',
             'randomise_in_cell', 'lightcone_corr', 'lightcone_max_evol',
             'apply_rotations', 'apply_translations',
-            'distribute_sats_spatially', 'profile_info']
+            'distribute_sats_spatially', 'profile_info', '_logmmin_sats_run']
         sig = self._stable_repr([(a, getattr(self, a, None)) for a in attrs])
         return hashlib.sha1(sig.encode()).hexdigest()
 

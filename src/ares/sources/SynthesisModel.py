@@ -449,37 +449,28 @@ class SynthesisModelBase(Source):
                     data -= self._data_raw
 
             # Count up the photons in each spectral bin for all times
-            yield_UV = np.zeros_like(self.tab_t)
-            for i in range(self.tab_t.size):
-
-                # Special treatment for narrow bands
-                if (i0 == i1) or abs(i0 - i1) == 1:
-                    # Work with wavelengths here
-                    l1, l2 = get_ang_from_x(band, units=units)
-                    dlam = abs(l1 - l2)
-
-                    if 'erg' in units_out.lower():
-                        yield_UV[i] = data[i1,i] * dlam
-                    else:
-                        yield_UV[i] = data[i1,i] * dlam \
-                            / (self.tab_energies_c[i1] * erg_per_ev)
+            l1, l2 = get_ang_from_x(band, units=units)
+            if (i0 == i1) or abs(i0 - i1) == 1:
+                dlam = abs(l1 - l2)
+                if 'erg' in units_out.lower():
+                    yield_UV = data[i1,:] * dlam
                 else:
-                    l1, l2 = get_ang_from_x(band, units=units)
-
-                    if 'erg' in units_out.lower():
-                        integrand = data[:,i] * self.tab_waves_c
-                    else:
-                        integrand = data[:,i] * self.tab_waves_c \
-                            / (self.tab_energies_c * erg_per_ev)
-                   
-                    yield_UV[i] = integrate_with_subgrid_interp(
-                        np.log(self.tab_waves_c), integrand,
-                        np.log(l1), np.log(l2), method='trapz_trapz', 
-                        brute_force_for_single_pt=1, axis=-1)
-                    
-                    if yield_UV[i] < 0:
-                        raise ValueError(f'Negative lum_per_sfr! band={band}, l1={l1}, l2={l2}')
-
+                    yield_UV = data[i1,:] * dlam \
+                        / (self.tab_energies_c[i1] * erg_per_ev)
+            else:
+                if 'erg' in units_out.lower():
+                    integrand = data * self.tab_waves_c[:,None]
+                else:
+                    integrand = data * (self.tab_waves_c \
+                        / (self.tab_energies_c * erg_per_ev))[:,None]
+                
+                yield_UV = integrate_with_subgrid_interp(
+                    np.log(self.tab_waves_c), integrand,
+                    np.log(l1), np.log(l2), method='trapz_trapz',
+                    brute_force_for_single_pt=1, axis=0)
+                if np.any(yield_UV < 0):
+                    raise ValueError(f'Negative lum_per_sfr! band={band}, l1={l1}, l2={l2}')
+            
         else:
             wave = get_ang_from_x(x, units=units)
             j = np.argmin(np.abs(wave - self.tab_waves_c))

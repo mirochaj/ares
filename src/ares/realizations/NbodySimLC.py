@@ -193,9 +193,9 @@ class NbodySim(LightCone): # pragma: no cover
             if self.sim.pops[pid].pf['pop_focc'] != 1:
                 seed_kwargs = self.get_seed_kwargs(i, logmlim, pid)
 
-                np.random.seed(seed_kwargs['seed_occ'])
-
-                r = np.random.rand(numh)
+                rng = np.random.default_rng(seed_kwargs['seed_occ'])
+                r = rng.random(numh)
+                
                 focc = self.sim.pops[pid].get_focc(z=z, Mh=10**_data[:,3])
 
                 oko = np.ones(numh)

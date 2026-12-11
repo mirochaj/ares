@@ -1334,7 +1334,12 @@ class Population(object):
             # rather than sampling it at the bin centre. This prevents
             # narrow SED features (lines, breaks) from aliasing onto the
             # (coarse) RTE grid.
-            band_avg = self.pf['pop_emissivity_band_avg'] and (E.size > 1)
+            # Only GalaxyCohort's halo-integrated path returns a band average
+            # per Hz when given `band`; aggregate/scalable populations return
+            # band-integrated luminosities instead, so sample those at `x`.
+            band_avg = self.pf['pop_emissivity_band_avg'] and (E.size > 1) \
+                and hasattr(self, '_can_use_emissivity_multi') \
+                and (not self.is_emissivity_scalable)
             
             # Fast path: all photon energies at once (see GalaxyCohort).
             use_multi = hasattr(self, '_can_use_emissivity_multi') \

@@ -23,8 +23,8 @@ else:
 
 try:
     from mpi4py import MPI
-    size = MPI.COMM_WORLD.Get_size()
-    rank = MPI.COMM_WORLD.Get_rank()
+    size = MPI.COMM_WORLD.size
+    rank = MPI.COMM_WORLD.rank
     have_mp = True
 except:
     size = 1

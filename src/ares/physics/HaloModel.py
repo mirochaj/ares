@@ -9,6 +9,7 @@ from types import FunctionType, MethodType
 import numpy as np
 import scipy.special as sp
 from scipy.integrate import quad
+from scipy.special import lambertw
 from functools import cached_property
 from scipy.integrate import cumulative_trapezoid
 
@@ -77,6 +78,30 @@ class HaloModel(HaloMassFunction):
     def _dc_nfw(self, c):
         return c** 3. / (4. * np.pi) / (np.log(1 + c) - c / (1 + c))
 
+    def get_nfw_radius_from_cdf(self, u, con):
+        """
+        Invert the enclosed-mass CDF of an NFW profile truncated at rvir.
+
+        Parameters
+        ----------
+        u : np.ndarray
+            Uniform deviates in [0, 1).
+        con : np.ndarray
+            Halo concentration(s), same shape as `u` (or broadcastable).
+
+        Returns
+        -------
+        r / rvir, distributed like the mass inside rvir.
+        """
+        # M(<r) / M(<rvir) = m(x) / m(c),  m(x) = ln(1+x) - x/(1+x),  x = r/r_s
+        mc = np.log1p(con) - con / (1. + con)
+
+        # Solve m(x) = u m(c): with y = 1 + x, ln(y) + 1/y = 1 + u m(c), so
+        # y = -1 / W0(-exp(-1 - u m(c)))
+        y = -1. / lambertw(-np.exp(-1. - u * mc), k=0).real
+
+        return (y - 1.) / con
+    
     def get_rho_nfw(self, z, Mh, r, truncate=True):
 
         con = self.get_concentration(z, Mh)
@@ -96,7 +121,7 @@ class HaloModel(HaloMassFunction):
             return result
         else:
             if small_sc:
-                return self._dc_nfw(c) / (con * r_s) ** 3 / (x * (1 + x) ** 2)
+                return self._dc_nfw(con) / (con * r_s) ** 3 / (x * (1 + x) ** 2)
             else:
                 return 0.0
 
@@ -205,7 +230,10 @@ class HaloModel(HaloMassFunction):
 
             fn = f"{ARES}/halos/{self.tab_prefix_surf()}.hdf5"
 
-            if os.path.exists(fn):
+            # Don't ever load the file, just keeping this here to 
+            # show how we might do this in the future for a 
+            # different profile
+            if False:#os.path.exists(fn):
                 with h5py.File(fn, 'r') as f:
                     self._tab_Sigma_nfw = np.array(f[('tab_Sigma_nfw')])
                     self._tab_Sigma_nfw_cdf = np.array(f[('tab_Sigma_nfw_cdf')])
@@ -213,10 +241,12 @@ class HaloModel(HaloMassFunction):
                 if self.pf['verbose'] and rank == 0:
                     print(f"# Loaded {fn}.")
             else:
-                self._tab_Sigma_nfw = None
-                self._tab_Sigma_nfw_cdf = None
+                # No table on disk: the projected (untruncated) NFW profile
+                # is analytic, so just compute it (takes ~1 s).
+                self._tab_Sigma_nfw, self._tab_Sigma_nfw_cdf = \
+                    self._get_tab_Sigma_nfw_analytic()
                 if self.pf['verbose'] and rank == 0:
-                    print(f"# Did not find {fn}.")
+                    print(f"# Did not find {fn}; computed Sigma_nfw analytically.")
 
         return self._tab_Sigma_nfw
     
@@ -1603,6 +1633,44 @@ class HaloModel(HaloMassFunction):
         R = 10**np.arange(Rmi, Rma+dlogR, dlogR)
         return R
 
+    @staticmethod
+    def _get_F_nfw_proj(X):
+        """
+        Shape of the projected NFW profile, Sigma(R) = 2 rho_s r_s F(R / r_s),
+        for an untruncated profile (e.g., Bartelmann 1996; Wright & Brainerd
+        2000).
+        """
+        X = np.asarray(X, dtype=float)
+        F = np.full(X.shape, 1. / 3.)
+        lo = X < 1 - 1e-6
+        hi = X > 1 + 1e-6
+        xl = X[lo]
+        F[lo] = (1. - 2. / np.sqrt(1. - xl**2)
+            * np.arctanh(np.sqrt((1. - xl) / (1. + xl)))) / (xl**2 - 1.)
+        xh = X[hi]
+        F[hi] = (1. - 2. / np.sqrt(xh**2 - 1.)
+            * np.arctan(np.sqrt((xh - 1.) / (xh + 1.)))) / (xh**2 - 1.)
+        return F
+
+    def _get_tab_Sigma_nfw_analytic(self):
+        """
+        Same tables as generate_halo_surface_dens (Sigma(z, M, R) and its
+        normalized cumulative integral over R), but from the analytic
+        projection of an untruncated NFW profile, for all (z, M, R) at once.
+        """
+        R = self.tab_R_nfw
+        rvir = self.get_Rvir_from_Mh(self.tab_M)
+        Sig = np.zeros((self.tab_z.size, self.tab_M.size, R.size))
+        for i, z in enumerate(self.tab_z):
+            con = self.get_concentration(z, self.tab_M)
+            r_s = rvir / con
+            rho_s = self._dc_nfw(con) / (con * r_s)**3
+            Sig[i] = 2 * (rho_s * r_s)[:,None] \
+                * self._get_F_nfw_proj(R[None,:] / r_s[:,None])
+        cdf = cumulative_trapezoid(Sig, x=R, initial=0, axis=-1) \
+            / np.trapezoid(Sig, x=R, axis=-1)[...,None]
+        return Sig, cdf
+
     def get_halo_surface_dens(self, z, Mh, R):
         model_nfw = lambda MM, rr: self.get_rho_nfw(z, Mh=MM, r=rr,
             truncate=False)
@@ -1674,8 +1742,6 @@ class HaloModel(HaloMassFunction):
                     cumulative_trapezoid(self._tab_sigma_nfw[i,ii,:], x=R, initial=0) \
                     / np.trapezoid(self._tab_sigma_nfw[i,ii,:], x=R)
                 
-                #print(f'for z={z:.2f}, M={_M_:.2e}: {self._tab_sigma_nfw_cdf[i,ii,:]}')
-
         pb.finish()
 
         if size > 1:
