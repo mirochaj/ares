@@ -2712,10 +2712,22 @@ class GalaxyCohort(GalaxyAggregate):
         else:
             sfr = self.get_sfr(z=z, Mh=tab_M)
 
-        # Lines (scalar per wavelength, in erg/s/Hz/(Msun/yr))
-        Lline = np.array([self._get_lum_lines_per_sfr(z, x=waves[i],
-            band=band[i], units=units, units_out='erg/s/Hz') for i in ik],
-            dtype=float)
+        # Lines (scalar per wavelength, in erg/s/Hz/(Msun/yr)) These don't
+        # depend on z, so cache them per wavelength grid.
+        if not hasattr(self, '_lline_cache'):
+            self._lline_cache = {}
+        lkey = (units, np.asarray(band)[ik].tobytes())
+        if lkey not in self._lline_cache:
+            if self.pf['pop_lum_per_sfr_at_wave'] is None:
+                self._lline_cache[lkey] = np.zeros(ik.size)
+            else:
+                self._lline_cache[lkey] = np.array([self._get_lum_lines_per_sfr(
+                    z, x=waves[i],
+                    band=band[i], units=units, units_out='erg/s/Hz') for i in ik],
+                    dtype=float
+                    )
+
+        Lline = self._lline_cache[lkey]       
         Lh_l = sfr[:,None] * Lline[None,:]
 
         if self.pf['pop_lum_per_sfr_off_wave'] == 0:
