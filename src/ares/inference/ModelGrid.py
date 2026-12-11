@@ -24,16 +24,9 @@ from .ModelFit import ModelFit
 from ..analysis import ModelSet
 from ..simulations import Global21cm
 from ..util.ReadData import concatenate
+from ..util.Parallel import MPI, rank, size
 from ..analysis import Global21cm as _AnalyzeGlobal21cm
 from ..util.Pickling import read_pickle_file, write_pickle_file
-
-try:
-    from mpi4py import MPI
-    rank = MPI.COMM_WORLD.rank
-    size = MPI.COMM_WORLD.size
-except ImportError:
-    rank = 0
-    size = 1
 
 class ModelGrid(ModelFit):
     """Create an object for setting up and running model grids."""

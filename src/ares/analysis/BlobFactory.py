@@ -16,16 +16,9 @@ import glob
 import numpy as np
 from inspect import ismethod
 from types import FunctionType
+from ..util.Parallel import MPI, rank, size
 from scipy.interpolate import RectBivariateSpline, interp1d
 from ..util.Pickling import read_pickle_file, write_pickle_file
-
-try:
-    from mpi4py import MPI
-    rank = MPI.COMM_WORLD.rank
-    size = MPI.COMM_WORLD.size
-except ImportError:
-    rank = 0
-    size = 1
 
 try:
     import h5py

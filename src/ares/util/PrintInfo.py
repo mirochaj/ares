@@ -15,16 +15,8 @@ import numpy as np
 from ..data import ARES
 from types import FunctionType
 import types, os, textwrap, glob, re
+from .Parallel import MPI, rank, size
 from ..physics.Constants import cm_per_kpc, m_H, nu_0_mhz, g_per_msun, s_per_yr
-
-try:
-    from mpi4py import MPI
-    rank = MPI.COMM_WORLD.rank
-    size = MPI.COMM_WORLD.size
-except ImportError:
-    rank = 0
-    size = 1
-
 
 settings = {'width': 76, 'border': 2, 'pad': 1, 'col': 5}
 

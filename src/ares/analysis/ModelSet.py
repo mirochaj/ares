@@ -22,6 +22,7 @@ import re, os, string, time, glob
 from .BlobFactory import BlobFactory
 from matplotlib.colors import Normalize
 from matplotlib.patches import Rectangle
+from ..util.Parallel import MPI, rank, size
 from .MultiPhaseMedium import MultiPhaseMedium as aG21
 from ..physics.Constants import nu_0_mhz, erg_per_ev, h_p
 from ..util import labels as default_labels
@@ -58,14 +59,6 @@ try:
     have_h5py = True
 except ImportError:
     have_h5py = False
-
-try:
-    from mpi4py import MPI
-    rank = MPI.COMM_WORLD.rank
-    size = MPI.COMM_WORLD.size
-except ImportError:
-    rank = 0
-    size = 1
 
 default_mp_kwargs = {
     'diagonal': 'lower',

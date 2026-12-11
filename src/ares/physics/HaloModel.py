@@ -11,6 +11,7 @@ import scipy.special as sp
 from scipy.integrate import quad
 from scipy.special import lambertw
 from functools import cached_property
+from ..util.Parallel import MPI, rank, size
 from scipy.integrate import cumulative_trapezoid
 
 from ..data import ARES
@@ -23,14 +24,6 @@ try:
     import h5py
 except ImportError:
     pass
-
-try:
-    from mpi4py import MPI
-    rank = MPI.COMM_WORLD.rank
-    size = MPI.COMM_WORLD.size
-except ImportError:
-    rank = 0
-    size = 1
 
 four_pi = 4 * np.pi
 
@@ -245,9 +238,7 @@ class HaloModel(HaloMassFunction):
                 # is analytic, so just compute it (takes ~1 s).
                 self._tab_Sigma_nfw, self._tab_Sigma_nfw_cdf = \
                     self._get_tab_Sigma_nfw_analytic()
-                if self.pf['verbose'] and rank == 0:
-                    print(f"# Did not find {fn}; computed Sigma_nfw analytically.")
-
+                
         return self._tab_Sigma_nfw
     
     @property
@@ -597,8 +588,16 @@ class HaloModel(HaloMassFunction):
             k = self.tab_k_lin
             ps_lin = self.tab_ps_lin[iz]
         else:
-            ps_lin = np.exp(np.interp(np.log(k), np.log(self.tab_k_lin),
-                np.log(self.tab_ps_lin[iz])))
+            # Logs of the tables, computed once (re-done if the tables
+            # are replaced).
+            key = (id(self.tab_k_lin), id(self.tab_ps_lin))
+            if getattr(self, '_log_ps_lin_key', None) != key:
+                self._log_tab_k_lin = np.log(self.tab_k_lin)
+                self._log_tab_ps_lin = np.log(self.tab_ps_lin)
+                self._log_ps_lin_key = key
+
+            ps_lin = np.exp(np.interp(np.log(k), self._log_tab_k_lin,
+                self._log_tab_ps_lin[iz]))
 
         return ps_lin
 

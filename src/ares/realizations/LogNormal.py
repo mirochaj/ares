@@ -1425,9 +1425,6 @@ class LogNormal(LightCone): # pragma: no cover
         CDF of subhalo masses, from exp(lnmmin) up to each tabulated mass,
         for all tabulated central masses. Shape (central mass, subhalo mass).
 
-            # Save progress
-            ra.extend(list(ra_c[i] + x_deg))
-            dec.extend(list(dec_c[i] + y_deg))
         Equivalent to integrate_with_subgrid_interp (trapezoid + linear
         correction at the lower bound) for each element, but done as one
         cumulative integral per row.

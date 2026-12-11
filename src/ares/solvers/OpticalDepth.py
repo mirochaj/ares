@@ -20,6 +20,7 @@ from scipy.integrate import quad
 from scipy.interpolate import interp1d as interp1d_scipy
 
 from ..data import ARES
+from ..util.Parallel import MPI, rank, size
 from ..util.Pickling import read_pickle_file, write_pickle_file
 from ..physics import Cosmology, Hydrogen
 from ..util.Misc import num_freq_bins
@@ -38,14 +39,6 @@ try:
     have_h5py = True
 except ImportError:
     have_h5py = False
-
-try:
-    from mpi4py import MPI
-    size = MPI.COMM_WORLD.size
-    rank = MPI.COMM_WORLD.rank
-except ImportError:
-    size = 1
-    rank = 0
 
 # Put this stuff in utils
 defkwargs = {

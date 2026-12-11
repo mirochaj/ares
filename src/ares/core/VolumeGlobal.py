@@ -16,6 +16,7 @@ from ..util import ProgressBar
 from ..physics.Constants import *
 import types, os, re, sys
 from ..physics import SecondaryElectrons
+from ..util.Parallel import MPI, rank, size
 from scipy.integrate import dblquad, romb, simpson, quad
 
 try:
@@ -23,14 +24,6 @@ try:
     have_h5py = True
 except ImportError:
     have_h5py = False
-
-try:
-    from mpi4py import MPI
-    rank = MPI.COMM_WORLD.rank
-    size = MPI.COMM_WORLD.size
-except ImportError:
-    rank = 0
-    size = 1
 
 log10 = np.log(10.)
 E_th = np.array([E_LL, 24.6, 54.4])

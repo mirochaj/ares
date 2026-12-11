@@ -11,20 +11,13 @@ Description: Wrapper for progressbar2.
 """
 
 from .PrintInfo import width
+from .Parallel import MPI, rank, size
 
 try:
     import progressbar
     pb = True
 except ImportError:
-    pb = False
-    
-try:
-    from mpi4py import MPI
-    rank = MPI.COMM_WORLD.rank
-    size = MPI.COMM_WORLD.size
-except ImportError:
-    rank = 0
-    size = 1    
+    pb = False   
 
 class ProgressBar(object):
     def __init__(self, maxval, name='ares', use=True):

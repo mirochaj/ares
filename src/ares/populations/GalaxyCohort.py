@@ -25,6 +25,7 @@ from ..analysis import ModelSet
 from scipy.optimize import fsolve
 from functools import cached_property
 from types import FunctionType, MethodType
+from ..util.Parallel import MPI, rank, size
 from ..util.Misc import numeric_types, get_band_edges, split_by_sign
 from scipy.integrate import quad, simpson, cumulative_trapezoid, ode
 from .GalaxyAggregate import GalaxyAggregate
@@ -45,14 +46,6 @@ try:
     import h5py
 except ImportError:
     pass
-
-try:
-    from mpi4py import MPI
-    rank = MPI.COMM_WORLD.rank
-    size = MPI.COMM_WORLD.size
-except ImportError:
-    rank = 0
-    size = 1
 
 try:
     from astropy.modeling.models import Sersic1D
@@ -1314,18 +1307,15 @@ class GalaxyCohort(GalaxyAggregate):
 
         """
 
-        if z < self.halos.tab_z.min():
+        tab_z = self.halos.tab_z
+        if z < tab_z[0]:
             raise ValueError(f"z={z} < tabulated range! zmin={self.halos.tab_z.min():.4f}")
-        if z > self.halos.tab_z.max():
+        if z > tab_z[-1]:
             raise ValueError(f"z={z} > tabulated range! zmax={self.halos.tab_z.max():.4f}")
 
-        iz = np.argmin(np.abs(z - self.halos.tab_z))
-
-        # redshift is in ascending order always
-        if z < self.halos.tab_z[iz]:
-            iz -= 1
-
-        return iz
+        # Largest iz with tab_z[iz] <= z (same as nearest index, minus one
+        # if z is below it), without scanning the whole grid.
+        return int(np.searchsorted(tab_z, z, side='right')) - 1
     
     def _can_use_emissivity_multi(self):
         """

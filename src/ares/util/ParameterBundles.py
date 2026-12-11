@@ -13,18 +13,11 @@ Description:
 import re
 import numpy as np
 from ..data import read as read_lit
+from .Parallel import MPI, rank, size
 from .ParameterFile import pop_id_num, par_info
 from ..physics.Constants import cm_per_kpc, E_LL
 from .PrintInfo import header, footer, separator, line, width, twidth
 from .SetDefaultParameterValues import CosmologyParameters, ControlParameters
-
-try:
-    from mpi4py import MPI
-    rank = MPI.COMM_WORLD.rank
-    size = MPI.COMM_WORLD.size
-except ImportError:
-    rank = 0
-    size = 1
 
 keepers = list(CosmologyParameters().keys()) + list(ControlParameters().keys())
 

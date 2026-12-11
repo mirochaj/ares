@@ -17,18 +17,11 @@ from types import FunctionType
 from ..util.Math import interp1d
 from ..util.PrintInfo import print_sim
 from ..util.ReadData import _sort_history
+from ..util.Parallel import MPI, rank, size
 from ..util.Pickling import write_pickle_file
 from ..util import ParameterFile, ProgressBar, get_hash
 from ..analysis.Global21cm import Global21cm as AnalyzeGlobal21cm
 from ..physics.Constants import nu_0_mhz, E_LyA, h_p, erg_per_ev, k_B, c
-
-try:
-    from mpi4py import MPI
-    rank = MPI.COMM_WORLD.rank
-    size = MPI.COMM_WORLD.size
-except ImportError:
-    rank = 0
-    size = 1
 
 class Global21cm(AnalyzeGlobal21cm):
     def __init__(self, pf=None, **kwargs):

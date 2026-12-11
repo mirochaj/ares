@@ -29,6 +29,7 @@ from ..util.Warnings import not_a_restart
 from ..util.ParameterFile import par_info
 from ..analysis import Global21cm as anlG21
 from ..analysis import ModelSet
+from ..util.Parallel import MPI, rank, size
 from ..analysis.BlobFactory import BlobFactory
 from ..sources import BlackHole, SynthesisModel
 from ..analysis.TurningPoints import TurningPoints
@@ -50,14 +51,6 @@ except ImportError:
 
 
 emcee_mpipool = False
-
-try:
-    from mpi4py import MPI
-    rank = MPI.COMM_WORLD.rank
-    size = MPI.COMM_WORLD.size
-except ImportError:
-    rank = 0
-    size = 1
 
 try:
     import multiprocessing

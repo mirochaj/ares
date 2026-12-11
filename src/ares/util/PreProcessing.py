@@ -20,6 +20,7 @@ from ..sources import Galaxy
 from . import ParameterBundle
 from itertools import product
 from ..simulations import Simulation
+from .Parallel import MPI, rank, size
 from ..physics.Constants import s_per_myr
 from .cli import generate_hmf_tables, generate_ukm_tables
 
@@ -37,14 +38,6 @@ try:
     from schwimmbad import MPIPool
 except ImportError:
     pass
-
-try:
-    from mpi4py import MPI
-    rank = MPI.COMM_WORLD.rank
-    size = MPI.COMM_WORLD.size
-except ImportError:
-    rank = 0
-    size = 1
 
 class DummyPool(object):
     def __init__(self, processes=1):

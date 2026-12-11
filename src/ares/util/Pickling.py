@@ -21,15 +21,9 @@ else:
     raise ValueError("The check for which Python version is being used " +\
         "failed for some unknown reason.")
 
-try:
-    from mpi4py import MPI
-    size = MPI.COMM_WORLD.size
-    rank = MPI.COMM_WORLD.rank
-    have_mp = True
-except:
-    size = 1
-    rank = 0
-    have_mp = False
+from ..util.Parallel import MPI, rank, size
+
+have_mp = MPI is not None
 
 def write_pickle_file(value, file_name, ndumps=1, open_mode='w',\
     safe_mode=False, verbose=False):

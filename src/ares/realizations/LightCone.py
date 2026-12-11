@@ -2179,14 +2179,9 @@ class LightCone(object): # pragma: no cover
 
                         ##
                         # Done with satellites
-                        if len(_parents) != len(_ra):
-                            print('problem with _parents 1', popid, izm, len(_parents), len(_ra))
-                            input('<enter>')
-
-                        if len(_Mh) != len(_ra):
-                                print('problem with _Mh 1', popid, izm, len(_Mh), len(_ra))
-
-
+                        if (len(_parents) != len(_ra)) or (len(_Mh) != len(_ra)):
+                            raise ValueError("Differing number of elements in `parents`, `Mh`, `ra`!")    
+                        
                     ct += ok.sum()
 
                     if len(_ra) > 0:
@@ -2502,7 +2497,7 @@ class LightCone(object): # pragma: no cover
             # 1 micro-Jy = 1e-6 Jy = 1e-6 * 1e-23 erg/s/cm^2/sr -> 1e29 uJy / cgs units
             f_norm = 1e29
         else:
-            raise ValueErorr(f"Unrecognized option `map_units={map_units}`")
+            raise ValueError(f"Unrecognized option `map_units={map_units}`")
 
         if pix is not None:
             pix_deg = pix / 3600.

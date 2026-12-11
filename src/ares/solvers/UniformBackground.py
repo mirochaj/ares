@@ -22,6 +22,7 @@ from ..util.Math import interp1d
 from .OpticalDepth import OpticalDepth
 from ..util.Warnings import no_tau_table
 from ..physics import Hydrogen, Cosmology
+from ..util.Parallel import MPI, rank, size
 from ..populations.Composite import CompositePopulation
 from ..populations.GalaxyAggregate import GalaxyAggregate
 from scipy.integrate import quad
@@ -41,14 +42,6 @@ try:
     import h5py
 except ImportError:
     pass
-
-try:
-    from mpi4py import MPI
-    rank = MPI.COMM_WORLD.rank
-    size = MPI.COMM_WORLD.size
-except ImportError:
-    rank = 0
-    size = 1
 
 log10 = np.log(10.)    # for when we integrate in log-space
 four_pi = 4. * np.pi

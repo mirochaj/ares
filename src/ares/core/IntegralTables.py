@@ -18,14 +18,7 @@ from ..physics.Constants import erg_per_ev
 from ..physics.SecondaryElectrons import *
 import os, re, scipy, itertools, math, copy
 from scipy.integrate import quad, simpson
-
-try:
-    from mpi4py import MPI
-    rank = MPI.COMM_WORLD.rank
-    size = MPI.COMM_WORLD.size
-except ImportError:
-    rank = 0
-    size = 1
+from ..util.Parallel import MPI, rank, size
 
 E_th = [13.6, 24.6, 54.4]
 
@@ -361,7 +354,11 @@ class IntegralTable(object):
             self._tau_E_N[absorber] = \
                 np.zeros([len(self.E[absorber]), self.Nall.shape[0]])
 
-            nothing = MPI.COMM_WORLD.Allreduce(buff, self._tau_E_N[absorber])
+            if size > 1:
+                nothing = MPI.COMM_WORLD.Allreduce(buff,
+                    self._tau_E_N[absorber])
+            else:
+                self._tau_E_N[absorber] = buff
 
             del buff
 

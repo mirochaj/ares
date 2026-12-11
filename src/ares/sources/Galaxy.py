@@ -21,19 +21,12 @@ from scipy.integrate import quad
 from ..core import SpectralSynthesis
 from ..physics.Constants import s_per_myr
 from .SynthesisModel import SynthesisModel
+from ..util.Parallel import MPI, rank, size
 
 try:
     import h5py
 except ImportError:
     pass
-
-try:
-    from mpi4py import MPI
-    rank = MPI.COMM_WORLD.rank
-    size = MPI.COMM_WORLD.size
-except ImportError:
-    rank = 0
-    size = 1
 
 class Galaxy(SynthesisModel):
     """

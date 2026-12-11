@@ -1,10 +1,8 @@
 import gc
+from ..util.Parallel import MPI, rank, size
 
-try:
-    from mpi4py import MPI
-    rank = MPI.COMM_WORLD.rank
-    size = MPI.COMM_WORLD.size
 
+if MPI is not None:
     try:
         import dill
         MPI._p_pickle.dumps = dill.dumps
@@ -13,10 +11,6 @@ try:
         pass
     except AttributeError: # named differently depending on version
         MPI.pickle.__init__(dill.dumps, dill.loads)
-except ImportError:
-    MPI = None
-    rank = 0
-    size = 1
 
 class MPIPool(object): # pragma: no cover
 

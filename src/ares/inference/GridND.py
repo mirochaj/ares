@@ -14,15 +14,8 @@ routines for slicing through it and applying functions to it.
 import numpy as np
 import os, itertools, copy
 from collections import defaultdict
+from ..util.Parallel import MPI, rank, size
 
-try: 
-    from mpi4py import MPI
-    rank = MPI.COMM_WORLD.rank
-    size = MPI.COMM_WORLD.size
-except ImportError:
-    rank = 0
-    size = 1
-    
 try:
     import h5py
 except ImportError:

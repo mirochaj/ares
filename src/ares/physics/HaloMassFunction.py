@@ -19,6 +19,7 @@ from types import FunctionType
 from functools import cached_property
 import numpy as np
 from scipy.optimize import fsolve
+from ..util.Parallel import MPI, rank, size
 from scipy.integrate import cumulative_trapezoid, simpson
 from scipy.interpolate import (
     UnivariateSpline,
@@ -59,14 +60,6 @@ try:
     import h5py
 except ImportError:
     pass
-
-try:
-    from mpi4py import MPI
-    rank = MPI.COMM_WORLD.rank
-    size = MPI.COMM_WORLD.size
-except ImportError:
-    rank = 0
-    size = 1
 
 try:
     import hmf

@@ -12,14 +12,7 @@ Description:
 
 import numpy as np
 from .ModelGrid import ModelGrid
-
-try:
-    from mpi4py import MPI
-    rank = MPI.COMM_WORLD.rank
-    size = MPI.COMM_WORLD.size
-except ImportError:
-    rank = 0
-    size = 1
+from ..util.Parallel import MPI, rank, size
 
 class ModelSample(ModelGrid):
     

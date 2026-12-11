@@ -167,16 +167,6 @@ class MetaGalacticBackground(AnalyzeMGB):
 
         return self._grid
 
-    @property
-    def rank(self):
-        try:
-            from mpi4py import MPI
-            rank = MPI.COMM_WORLD.rank
-        except ImportError:
-            rank = 0
-
-        return rank
-
     def run(self, include_pops=None, xe=None):
         """
         Loop over populations, determine background intensity.
