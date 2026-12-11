@@ -8819,6 +8819,10 @@ class GalaxyCohort(GalaxyAggregate):
         if separate_terms:
             self._ps_obs_integrand_by_term = np.zeros((scale.size, zarr.size, 3))
 
+        # Faster to compute distance to each redshift at the outset
+        # and pass in as kwarg in successive calls.
+        dist = self._get_dist_los_mpc(zarr, zok)
+
         for i, z in enumerate(zarr):
             if not zok[i]:
                 continue
@@ -8828,7 +8832,7 @@ class GalaxyCohort(GalaxyAggregate):
                 include_1h=include_1h, include_2h=include_2h,
                 raw=raw, fsel12=fsel12,
                 nebular_only=nebular_only, 
-                pop2=pop2, separate_terms=separate_terms)
+                pop2=pop2, separate_terms=separate_terms, d=dist[i])
                                     
             if separate_terms:
                 # result is (3 terms, scales)
@@ -8843,14 +8847,42 @@ class GalaxyCohort(GalaxyAggregate):
         if separate_terms:
             return self._ps_obs_integrand_by_term
         return self._ps_obs_integrand
+    
+    def _get_dist_los_mpc(self, zarr, zok):
+        """
+        Comoving distance [cMpc] to each redshift in `zarr` where `zok` is
+        True (NaN elsewhere). Cached, since get_ps_3d and get_xs_3d need
+        the same redshifts for every population pair and channel, and
+        each distance is a numerical integral unless
+        interpolate_cosmology_in_z=True.
+        """
+        zarr = np.asarray(zarr, dtype=float)
+        zok = np.asarray(zok, dtype=bool)
+
+        if not hasattr(self, '_cache_dist_los'):
+            self._cache_dist_los = {}
+
+        key = (zarr.tobytes(), zok.tobytes())
+        if key not in self._cache_dist_los:
+            dist = np.full(zarr.size, np.nan)
+            dist[zok] = [self.cosm.get_dist_los_comoving(0., z)
+                for z in zarr[zok]]
+            dist /= cm_per_mpc
+            dist.flags.writeable = False
+            self._cache_dist_los[key] = dist
+
+        return self._cache_dist_los[key]
 
     def _get_ps_3d(self, z, scale, wave_obs1, wave_obs2, 
         include_shot=True, include_1h=True, include_2h=True, raw=False,
         isnum1=0, isnum2=0, fsel1=1, fsel2=1, fsel12=None,
         nebular_only=False, pop2=None, selection_criteria=None, 
-        separate_terms=False):
+        separate_terms=False, d=None):
         """
         Compute integrand of angular power spectrum integral.
+
+        `d` is the comoving distance to `z` [cMpc], if already known
+        (see _get_dist_los_mpc).
         """
 
         ##
@@ -8884,7 +8916,8 @@ class GalaxyCohort(GalaxyAggregate):
             
         ##
         # Need angular diameter distance and H(z) for all that follows
-        d = self.cosm.get_dist_los_comoving(0., z) / cm_per_mpc
+        if d is None:
+            d = self.cosm.get_dist_los_comoving(0., z) / cm_per_mpc
 
         ##
         # Must retrieve redshift-dependent k given fixed angular scale.
@@ -8986,6 +9019,8 @@ class GalaxyCohort(GalaxyAggregate):
             name=f'p(k,{name})')
         pb.start()
 
+        dist = self._get_dist_los_mpc(zarr, zok)
+
         # Loop over redshift, computing all scales at once (see get_ps_3d).
         for i, z in enumerate(zarr):
  
@@ -8997,7 +9032,7 @@ class GalaxyCohort(GalaxyAggregate):
                 isnum1=isnum1, isnum2=isnum2,
                 fsel1=fsel1, fsel2=fsel2, pop2=pop2,
                 separate_terms=separate_terms,
-                fsel12=fsel12,
+                fsel12=fsel12, d=dist[i],
                 **kwargs)
             
             if separate_terms:
