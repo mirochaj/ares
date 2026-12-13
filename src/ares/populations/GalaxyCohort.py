@@ -3465,9 +3465,6 @@ class GalaxyCohort(GalaxyAggregate):
                 _wave_, _lum_, _width_ = line_info
 
             if _width_ is not None:
-                # This is the only case where we should be allowed to "double count"
-                # hence the incrementing below (L_lines += )
-
                 # Need to figure out fraction of total emission that's
                 # emitted in the supplied band.
                 A = self._tab_norm_lines[i]
@@ -3480,33 +3477,33 @@ class GalaxyCohort(GalaxyAggregate):
                     # erg/s/SFR/Hz
                     L_lines += gauss(wave, [A, _wave_, _width_]) * conv
                 else:
-                    lo = gauss(band[0], [A, _wave_, _width_])
-                    hi = gauss(band[1], [A, _wave_, _width_])
-
-                    # Just do a trapezoid
-                    L_lines += 0.5 * (band[1] - band[0]) * (lo + hi)
+                    # Integrate the Gaussian over the band analytically
+                    s2 = np.sqrt(2.) * _width_
+                    L_lines += A * _width_ * np.sqrt(np.pi / 2.) \
+                        * (erf((band[1] - _wave_) / s2)
+                         - erf((band[0] - _wave_) / s2))
 
             elif (band is not None):
                 # units_out is irrelevant in this case because we're integrating
                 # over `band`
                 if (band[0] <= _wave_ <= band[1]):
-                    L_lines = _lum_
+                    L_lines += _lum_
                 else:
                     continue
-            elif (x is not None) and (abs(wave - _wave_) < R):
+            elif (x is not None) and (abs(wave - _wave_) < 0.5 * R):
                 #raise NotImplementedError('should deprecate this')
                 # If lines are delta functions,
                 if units_out == 'erg/s':
-                    L_lines = _lum_
+                    L_lines += _lum_
                 elif 'erg/s/A' in units_out:
-                    L_lines = _lum_ / R
+                    L_lines += _lum_ / R
                 else:
                     # Line luminosities are provided in erg/s/(Msun/yr)
                     # If we assume delta functions, implicitly then
                     # they are in per Angstrom units.
                     # dnu/dlam = -c/wave**2
                     # [dnu/dlam] = Hz / cm
-                    L_lines = _lum_ / (c * 1e8 / wave**2)
+                    L_lines += _lum_ / (c * 1e8 / wave**2)
             else:
                 continue
 
