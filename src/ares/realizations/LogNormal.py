@@ -1200,7 +1200,7 @@ class LogNormal(LightCone): # pragma: no cover
 
             ct += 1
 
-            del _ra, _de, _red, halos, _m, cen
+            del _ra, _de, _red, _m, cen
             
             if satellites:
                 del ra_s, dec_s, red_s, mass_s, par_id

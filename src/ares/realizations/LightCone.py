@@ -1945,8 +1945,14 @@ class LightCone(object): # pragma: no cover
         zcent, ze, Re = self.get_domain_info(self.zlim)
         mlayers = self.get_mass_layers(logmlim, dlogm)
 
+        # Work through layers with (z, M) outermost and populations and
+        # channels innermost, so each layer's halos (and the centrals that
+        # satellite populations are built on) are re-used right away rather
+        # than after a full sweep over all layers. Caching then only needs
+        # to hold one layer's halos (see `cache_max_gb`).
         all_layers = self.get_layers(channels, logmlim, dlogm=dlogm,
-            include_pops=include_pops, channel_names=channel_names)
+            include_pops=include_pops, channel_names=channel_names,
+            layer_outer=True, with_channel_index=True)
 
         # Progress bar
         pb = ProgressBar(len(all_layers),
@@ -1978,22 +1984,27 @@ class LightCone(object): # pragma: no cover
                 tracker_flat[pid_str][0] = 0
 
 
-        ra = []
-        dec = []
-        red = []
-        dat = []
-        parh = []
-        # Per-layer index for final catalogs: one entry per (z, M) layer
-        # giving the first row and number of rows in the final catalog.
-        layer_index = []
+        # Accumulate results for all populations and channels as we go,
+        # and write the final catalogs at the end. Positions (and the
+        # per-layer index) are the same for every channel of a population,
+        # so we keep one copy per population, and channel data per
+        # (population, channel). Each entry is a list of per-layer arrays.
+        pos = {}
+        dat = {}
+        for popid in include_pops:
+            pid_str = get_pop_info(popid)[2]
+            # Per-layer index for final catalogs: one entry per (z, M) layer
+            # giving the first row and number of rows in the final catalog.
+            pos[pid_str] = {'ra': [], 'dec': [], 'red': [], 'nrow': 0,
+                'layer_index': []}
+            for ichan in range(len(channels)):
+                dat[(pid_str, ichan)] = []
+
         run_sig = self._get_run_signature()
         for h, layer in enumerate(all_layers):  
 
             # Unpack info about this layer
-            popid, channel, chname, zlayer, mlayer = layer
-
-            # Row in final catalog where this layer starts
-            n0 = len(ra)
+            popid, channel, chname, zlayer, mlayer, ichan = layer
 
             # Need channel in microns for internal routines
             chan_mic = self.convert_chan_to_micron(channel, wave_units)
@@ -2107,11 +2118,16 @@ class LightCone(object): # pragma: no cover
                         if ok.sum():
                             _parents = _parents[ok==1]
 
-                            # Retrieve centrals for these satellites
+                            # Retrieve centrals for these satellites. Use
+                            # the parent's popid (and the same arguments as
+                            # for the parent itself), so we hit the cached
+                            # catalog of the parent population for this
+                            # layer rather than building a copy of it.
                             _ra_c, _dec_c, _red_c, _Mh_c, _parents_c = \
                                 self.get_catalog_halos(zlim=zlayer,
-                                logmlim=mlayer, popid=popid, verbose=verbose,
-                                satellites=0, layer_id=(iz, im))
+                                logmlim=mlayer, popid=pid_par, verbose=verbose,
+                                satellites=0, logmmin_sats=logmmin_sats,
+                                layer_id=(iz, im))
 
                             # Problem: `_parents` are indices generated within
                             # each layer, need to be incremented so that
@@ -2185,19 +2201,19 @@ class LightCone(object): # pragma: no cover
                     ct += ok.sum()
 
                     if len(_ra) > 0:
-                        ra.extend(list(_ra))
-                        dec.extend(list(_dec))
-                        red.extend(list(_red))
 
-                        if self.sim.pops[pid].is_satellite_pop:
-                            parh.extend(list(_parents))
-
-                            if len(_parents) != len(_ra):
-                                print('problem with _parents 2', popid, izm, len(_parents), len(_ra))
-
-                            if len(_Mh) != len(_ra):
-                                print('problem with _Mh 2', popid, izm, len(_Mh), len(_ra))
-
+                        # Positions: once per population and layer (same
+                        # for every channel).
+                        P = pos[pid_str]
+                        if ichan == 0:
+                            P['ra'].append(np.array(_ra, dtype=float))
+                            P['dec'].append(np.array(_dec, dtype=float))
+                            P['red'].append(np.array(_red, dtype=float))
+                        elif len(_ra) != P['ra'][-1].size:
+                            raise ValueError(f"Number of halos in pop={popid}, "
+                                f"z={zlayer}, logM={mlayer} differs between "
+                                "channels!")
+                        
                         ##
                         # Unpack channel info
                         # Could be name of field, e.g., 'Mh', 'SFR', 'Mstell',
@@ -2275,7 +2291,8 @@ class LightCone(object): # pragma: no cover
                         # case is what we're trying to avoid here since
                         # len(None) = error.
                         if (type(_dat) == np.ndarray):
-                            dat.extend(list(_dat))
+                            dat[(pid_str, ichan)].append(
+                                np.array(_dat, dtype=float))
                         else:
                             pass
                     ##
@@ -2287,71 +2304,77 @@ class LightCone(object): # pragma: no cover
 
             # Back to level of loop over layers of work.
             
-            # Record where this layer lives in the final catalog
-            layer_index.append((iz, im, zlayer[0], zlayer[1],
-                mlayer[0], mlayer[1], n0, len(ra) - n0))
+            # Record where this layer lives in the final catalog (once per
+            # population, from its first channel).
+            if ichan == 0:
+                P = pos[pid_str]
+                n0 = P['nrow']
+                P['nrow'] = sum(a.size for a in P['ra'])
+                P['layer_index'].append((iz, im, zlayer[0], zlayer[1],
+                    mlayer[0], mlayer[1], n0, P['nrow'] - n0))
 
-            ##
-            # Figure out if we're done with all the layers
-            if h == len(all_layers) - 1:
-                done_w_chan_or_pop = True
-            else:
-                done_w_chan_or_pop = np.logical_or(
-                    channel != all_layers[h+1][1],
-                    popid != all_layers[h+1][0])
+        pb.finish()
 
-            # If we're done with this channel, save file containing
-            # full redshift and mass range.
-            # Only reason we do np.all here is because a spectral channel will
-            # be a 2-element tuple.
-            if np.all(done_w_chan_or_pop):
-                #_fn = self.get_cat_fn(fov, pix, channel, popid,
-                #    logmlim=logmlim, zlim=self.zlim, fmt=fmt)
+        if dryrun:
+            return
 
-                for ff, field in enumerate([ra, dec, red, dat]):
+        # If we're done with this channel, save file containing
+        # full redshift and mass range.
+        # Only reason we do np.all here is because a spectral channel will
+        # be a 2-element tuple.
+        ##
+        # Write final catalogs: positions once per population, then one
+        # catalog per channel.
+        for popid in include_pops:
+            pid, pid_par, pid_str = get_pop_info(popid)
+            P = pos[pid_str]
+            if P['nrow'] == 0:
+                print(f"! No halos for pop={popid} in z={self.zlim}, "
+                    f"logmlim={logmlim}")
+                continue
+
+            ra = np.concatenate(P['ra'])
+            dec = np.concatenate(P['dec'])
+            red = np.concatenate(P['red'])
+            for ichan, channel in enumerate(channels):
+                # Just used for file naming
+                field_names = ['ra', 'dec', 'z', 
+                    channel.lower() if isinstance(channel, str) else channel]
+                field_units = ['deg', 'deg', '', cat_units]
+
+                _dat = dat[(pid_str, ichan)]
+                _dat = np.concatenate(_dat) if len(_dat) else None
+
+                for ff, field in enumerate([ra, dec, red, _dat]):
                     # e.g., `parents` field for centrals is None
-                    if field in [[], None]:
-                        print(f"! No halos in layer z={self.zlim}, logmlim={mlayer}")
+                    if (field is None) or (len(field) == 0):
+                        print(f"! No entries for field={field_names[ff]}, "
+                            f"pop={popid} in z={self.zlim}, logmlim={logmlim}")
                         break
 
-                    if type(field_names[ff]) == str:
-                        if field_names[ff] == 'parents':
-                            if len(field) != len(ra):
-                                print('problem with _parents 3', popid, logmlim, len(parents), len(ra))
-                                #input('<enter>')
-
-                        if field_names[ff] == 'Mh':
-                            if len(field) != len(ra):
-                                print('problem with Mh 3', popid, logmlim, len(Mh), len(ra))
-                                #input('<enter>')
-
+                    if len(field) != len(ra):
+                        raise ValueError(f"Field {field_names[ff]} for "
+                            f"pop={popid} has {len(field)} entries, but "
+                            f"there are {len(ra)} halos!")
+                    
                     _fn_ff = self.get_cat_fn(fov, field_names[ff], popid,
-                        logmlim=logmlim, zlim=self.zlim, fmt=fmt, wave_units=wave_units,
-                        suffix=suffix)
-
+                        logmlim=logmlim, zlim=self.zlim, fmt=fmt, 
+                        wave_units=wave_units, suffix=suffix)
+                    
                     self.save_cat(_fn_ff, field,
                         field_names[ff], self.zlim, logmlim,
                         fov, fmt=fmt, hdr=hdr, cat_units=field_units[ff],
                         clobber=clobber, verbose=verbose,
-                        layer_index=layer_index, run_sig=run_sig)
+                        layer_index=P['layer_index'], run_sig=run_sig)
 
-                del ra, dec, red, dat, parh
-                layer_index = []
-                dat = []
-                ra = []
-                dec = []
-                red = []
-                parh = []
-            
-
-        pb.finish()
+               
 
         ##
         # Done
         return
 
     def get_layers(self, channels, logmlim, dlogm=0.5, include_pops=[0],
-        channel_names=None):
+        channel_names=None, layer_outer=False, with_channel_index=False):
         """
         Take a list of channels, populations, and bounds in halo mass,
         and construct a list of layers of work to do of the form:
@@ -2374,6 +2397,12 @@ class LightCone(object): # pragma: no cover
         >>>    popid, channel, chname, zlayer, mlayer = layer
         >>>    <do cool stuff>
 
+        If `layer_outer` is True, (z, M) layers are the outer loops and
+        populations and channels the inner ones, i.e., all work for one
+        (z, M) layer is done before moving on to the next. If
+        `with_channel_index` is True, each entry also gets the index of its
+        channel in `channels` as a sixth element.
+
         """
 
         zlayers = self.get_redshift_layers(self.zlim)
@@ -2383,13 +2412,25 @@ class LightCone(object): # pragma: no cover
         if channel_names is None:
             channel_names = [None] * len(channels)
 
+        def _entry(popid, i, channel, zlayer, mlayer):
+            entry = (popid, channel, channel_names[i], zlayer, mlayer)
+            return entry + (i,) if with_channel_index else entry
+
         all_layers = []
-        for h, popid in enumerate(players):
-            for i, channel in enumerate(channels):
-                for j, zlayer in enumerate(zlayers):
-                    for k, mlayer in enumerate(mlayers):
-                        all_layers.append((popid, channel, channel_names[i],
-                            zlayer, mlayer))
+        if layer_outer:
+            for j, zlayer in enumerate(zlayers):
+                for k, mlayer in enumerate(mlayers):
+                    for h, popid in enumerate(players):
+                        for i, channel in enumerate(channels):
+                            all_layers.append(_entry(popid, i, channel,
+                                zlayer, mlayer))
+        else:
+            for h, popid in enumerate(players):
+                for i, channel in enumerate(channels):
+                    for j, zlayer in enumerate(zlayers):
+                        for k, mlayer in enumerate(mlayers):
+                            all_layers.append(_entry(popid, i, channel,
+                                zlayer, mlayer))
 
         return all_layers
 
@@ -2565,7 +2606,7 @@ class LightCone(object): # pragma: no cover
         load_if_found=True, keep_layers_custom_z=None, keep_layers=False,
         keep_chunks=None, use_pbar=True, verbose=False, dryrun=False,
         logmmin_sats=10,
-        postage_stamp=5, nthreads=None, **kwargs):
+        postage_stamp=5, nthreads=None, layer_outer=False, **kwargs):
         """
         Write maps in one or more spectral channels to disk.
 
@@ -2615,6 +2656,14 @@ class LightCone(object): # pragma: no cover
             you have to kind of know what you're doing. See the method
             `get_redshift_layers` to reveal the co-eval redshift layers
             that are available.
+        layer_outer : bool
+            If True, do all populations and channels for one (z, M) layer
+            before moving on to the next, so halo catalogs are re-used from
+            the cache right away (only one layer's worth needs to fit in
+            `cache_max_gb`). This needs one map buffer per (population,
+            channel) at a time, i.e., len(include_pops) * len(channels) *
+            npix**2 * 8 bytes, instead of one. If False, do all layers for
+            one (population, channel) at a time.
 
         Returns
         -------
@@ -2675,7 +2724,8 @@ class LightCone(object): # pragma: no cover
 
         # Assemble list of map layers to run.
         all_layers = self.get_layers(channels, logmlim, dlogm=dlogm,
-            include_pops=include_pops, channel_names=channel_names)
+            include_pops=include_pops, channel_names=channel_names,
+            layer_outer=layer_outer)
 
         all_zlayers = np.array(self.get_redshift_layers(self.zlim))
         all_mlayers = np.array(self.get_mass_layers(logmlim, dlogm))
@@ -2766,8 +2816,10 @@ class LightCone(object): # pragma: no cover
             use=use_pbar)
         pb.start()
 
-        # Make preliminary buffer for channel map (hence 'c' + 'img')
-        cimg = np.zeros([npix]*2)
+        # Buffers for channel maps (hence 'c' + 'img'), one per (population,
+        # channel) in progress, created as needed. With layer_outer=False
+        # there's only ever one.
+        cimgs = {}
 
         if verbose:
             print(f"# Generating {len(all_layers)} individual map layers...")
@@ -2817,6 +2869,11 @@ class LightCone(object): # pragma: no cover
             # Will need channel width in Hz to recover specific intensities
             # averaged over band.
             dnu = (c * 1e4 / chan_mic[0]) - (c * 1e4 / chan_mic[1])
+
+            # Channel map for this population and channel
+            if (ip, ichan) not in cimgs:
+                cimgs[(ip, ichan)] = np.zeros([npix]*2)
+            cimg = cimgs[(ip, ichan)]
 
             # What buffer should we increment?
             if (not keep_layers):
@@ -2942,7 +2999,7 @@ class LightCone(object): # pragma: no cover
                     pix=pix, fmt=fmt, hdr=hdr, map_units=map_units,
                     verbose=verbose, clobber=clobber)
 
-                del cimg, buffer
+                del buffer
                 if self.mem_concious:
                     gc.collect()
 
@@ -2978,8 +3035,8 @@ class LightCone(object): # pragma: no cover
             # Need to zero-out channel map if done with channel, regardless
             # of how much work was already done before.
             if done_w_chan:
-                # Setup blank buffer for next iteration
-                cimg = np.zeros([npix]*2)
+                # Free this channel map (a new one gets created if needed)
+                del cimgs[(ip, ichan)], cimg
 
             ##
             # Next task
