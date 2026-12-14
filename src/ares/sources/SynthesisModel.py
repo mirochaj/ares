@@ -418,7 +418,10 @@ class SynthesisModelBase(Source):
         i.e., the output is in photons/s/[Hz or Angstrom]/[SFR or stellar mass].
         """
 
-        kwds = x, window, band, units, units_out, raw, nebular_only, Z
+        # `band` may arrive as a numpy row (e.g., from get_spec); make the
+        # cache key hashable.
+        band_key = None if band is None else tuple(np.ravel(band).tolist())
+        kwds = x, window, band_key, units, units_out, raw, nebular_only, Z
 
         cached_result = self._cache_L(kwds)
         if cached_result is not None:
