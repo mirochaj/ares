@@ -2256,10 +2256,13 @@ class GalaxyCohort(GalaxyAggregate):
         dmag = dmag[0]
 
         # Make sure final bin edge lands on zmax
-        zedges = np.arange(zmin, zmax+zbin, zbin)
-        assert np.allclose(zedges[-1], zmax, rtol=1e-8), \
-            "`zbin` must be set such that final bin edge == `zmax`!"
-
+        # Number of bins; tolerate float rounding but not a non-integer count.
+        nbins = (zmax - zmin) / zbin
+        assert (round(nbins) >= 1) and np.isclose(nbins, round(nbins), rtol=0, atol=1e-6), \
+            f"`zbin` must evenly divide (zmax - zmin)! (zmin={zmin}, zmax={zmax}, zbin={zbin})"
+        zedges = np.linspace(zmin, zmax, round(nbins) + 1)
+        dz = zedges[1] - zedges[0]
+        
         zcen = bin_e2c(zedges)
         counts = np.zeros_like(bins)
 
@@ -2297,7 +2300,7 @@ class GalaxyCohort(GalaxyAggregate):
             if volume_density:
                 vol = 1.
             else:    
-                vol = self.cosm.ProjectedVolume(z, angle=1., dz=zbin)
+                vol = self.cosm.ProjectedVolume(z, angle=1., dz=dz)
 
             ##
             # Increment counts
