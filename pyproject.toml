@@ -38,7 +38,7 @@ classifiers = [
 [project.optional-dependencies]
 hmf = ["hmf<3.6", "camb"]
 math = ["mpmath", "mcfit"]
-progressbar = ["progressbar"]
+progressbar = ["progressbar2>=3"]
 doc = ["sphinx", "numpydoc", "nbsphinx"]
 mocks = ["powerbox", "astropy"]
 inference = ["emcee", "schwimmbad", "mpi4py"]
